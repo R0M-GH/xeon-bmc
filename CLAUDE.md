@@ -51,7 +51,8 @@ defensively in `norm_snooping`).
   identify) exist because Rom asked on 2026-10-16: they are off unless `--enable-controls`,
   each is a fixed command in `ipmi_source.CONTROL_ACTIONS` (no user input reaches argv),
   every click needs a confirm (destructive ones need typing "xeon"), the endpoint requires
-  same-origin + `X-Xeon-BMC: 1`, and it is rate limited. Never add log-clear or BMC
+  an allowed `Tailscale-User-Login` (`--control-user`), same-origin + `X-Xeon-BMC: 1`, one
+  action at a time and a 5 s cooldown. Never add log-clear or BMC
   settings changes.
 - **Bind to 127.0.0.1 only.** Never add a 0.0.0.0 default. Never suggest exposing the
   BMC or this helper to the internet; remote access goes through Tailscale (`serve`,

@@ -232,9 +232,9 @@ if __name__ == "__main__":
 class ControlEndpointTests(unittest.TestCase):
     """POST /api/control: disabled by default, same-origin only, rate limited."""
 
-    def start(self, controller):
+    def start(self, controller, users=frozenset({"rom@github"})):
         state = xb.State("demo", "demo")
-        server = ThreadingHTTPServer(("127.0.0.1", 0), xb.make_handler(state, frozenset(xb.LOCAL_HOSTS), controller))
+        server = ThreadingHTTPServer(("127.0.0.1", 0), xb.make_handler(state, frozenset(xb.LOCAL_HOSTS), controller, users))
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
@@ -242,7 +242,7 @@ class ControlEndpointTests(unittest.TestCase):
 
     def post(self, port, body=b'{"action": "identify"}', origin="same", extra=None):
         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-        headers = {"Content-Type": "application/json", "X-Xeon-BMC": "1"}
+        headers = {"Content-Type": "application/json", "X-Xeon-BMC": "1", "Tailscale-User-Login": "rom@github"}
         if origin == "same":
             headers["Origin"] = f"http://127.0.0.1:{port}"
         elif origin:
@@ -279,7 +279,17 @@ class ControlEndpointTests(unittest.TestCase):
         self.assertEqual(conn.getresponse().status, 403)  # no X-Xeon-BMC header
         conn.close()
         self.assertEqual(self.post(port, body=b'{"action": "rm -rf"}')[0], 400)
+        self.assertEqual(self.post(port, body=b'{"action": ["identify"]}')[0], 400)
+        self.assertEqual(self.post(port, extra={"Content-Length": "abc"})[0], 400)
         self.assertEqual(self.post(port, body=b"not json")[0], 400)
+        ctl.run.assert_not_called()
+
+    def test_requires_allowed_tailscale_login(self):
+        ctl = mock.Mock(actions={"identify": "Blink"})
+        port = self.start(ctl)
+        self.assertEqual(self.post(port, extra={"Tailscale-User-Login": "intruder@github"})[0], 403)
+        no_users = self.start(ctl, users=frozenset())
+        self.assertEqual(self.post(no_users)[0], 403)
         ctl.run.assert_not_called()
 
     def test_security_headers_on_page(self):
@@ -307,14 +317,23 @@ class StateAndAgentTests(unittest.TestCase):
         s.set("host", {"a": 3})
         self.assertEqual(s.snapshot()["host"], {"a": 3})
 
+    def test_agent_shape_validation(self):
+        import agent_client
+        good = {"cpu": {"sockets": [], "per_cpu_pct": []}, "memory": {}, "disks": [], "filesystems": [], "net": [], "procs": []}
+        self.assertTrue(agent_client.valid(good))
+        self.assertFalse(agent_client.valid({**good, "cpu": {"sockets": "x"}}))
+        self.assertFalse(agent_client.valid({"hostname": "xeon"}))
+        self.assertFalse(agent_client.valid([1, 2]))
+
     def test_agent_loop_sets_host_or_error(self):
         import agent_client
         s = xb.State("live", "h")
         stop = threading.Event()
         stop.wait = lambda t: stop.set()
-        with mock.patch.object(agent_client, "fetch", return_value={"hostname": "xeon"}):
+        good = {"cpu": {"sockets": [], "per_cpu_pct": []}, "memory": {}, "disks": [], "filesystems": [], "net": [], "procs": []}
+        with mock.patch.object(agent_client, "fetch", return_value=good):
             agent_client.agent_loop(s, "https://x/api/host", 2, stop)
-        self.assertEqual(s.snapshot()["host"], {"hostname": "xeon"})
+        self.assertEqual(s.snapshot()["host"], good)
         stop.clear()
         with mock.patch.object(agent_client, "fetch", side_effect=OSError("down")):
             agent_client.agent_loop(s, "https://x/api/host", 2, stop)

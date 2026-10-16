@@ -71,11 +71,18 @@ def same_origin(origin, host_header):
     return o.scheme in ("http", "https") and split_host(o.netloc) == split_host(host_header)
 
 
-def make_handler(state, allowed_hosts=frozenset(LOCAL_HOSTS), controller=None):
+def make_handler(state, allowed_hosts=frozenset(LOCAL_HOSTS), controller=None, control_users=frozenset()):
+    """control_users: Tailscale logins allowed to run machine controls. tailscale
+    serve sets Tailscale-User-Login itself (overwriting anything a client sends),
+    so this is the real authorization; Origin and X-Xeon-BMC only stop browsers
+    on other sites. Empty means nobody, even with a controller."""
     cooldown = {"last": 0.0}
     lock = threading.Lock()
+    running = threading.Lock()  # one machine action at a time
 
     class Handler(BaseHTTPRequestHandler):
+        timeout = 10  # seconds per socket read: slow or stalled clients get dropped
+
         def log_message(self, *a):
             pass
 
@@ -123,7 +130,14 @@ def make_handler(state, allowed_hosts=frozenset(LOCAL_HOSTS), controller=None):
             if headers.get("X-Xeon-BMC") != "1" or not same_origin(headers.get("Origin"), headers.get("Host")):
                 self._json(403, {"ok": False, "message": "Cross-origin request refused"})
                 return
-            length = int(headers.get("Content-Length") or 0)
+            who = headers.get("Tailscale-User-Login")
+            if who not in control_users:
+                self._json(403, {"ok": False, "message": "Your Tailscale login isn't allowed to run controls"})
+                return
+            try:
+                length = int(headers.get("Content-Length") or 0)
+            except ValueError:
+                length = -1
             if not headers.get("Content-Type", "").startswith("application/json") or not 0 < length <= MAX_BODY_BYTES:
                 self._json(400, {"ok": False, "message": "Expected a small JSON body"})
                 return
@@ -131,19 +145,24 @@ def make_handler(state, allowed_hosts=frozenset(LOCAL_HOSTS), controller=None):
                 action = json.loads(self.rfile.read(length)).get("action")
             except (ValueError, AttributeError):
                 action = None
-            if action not in controller.actions:
+            if not isinstance(action, str) or action not in controller.actions:
                 self._json(400, {"ok": False, "message": "Unknown action"})
                 return
-            with lock:
-                wait = cooldown["last"] + CONTROL_COOLDOWN_SECONDS - time.time()
-                if wait > 0:
-                    self._json(429, {"ok": False, "message": f"Wait {int(wait) + 1} s between actions"})
-                    return
-                cooldown["last"] = time.time()
-            who = headers.get("Tailscale-User-Login") or self.client_address[0]
-            print(f"control: {action} requested by {who}", flush=True)
-            ok, message = controller.run(action)
-            print(f"control: {action} -> {'ok' if ok else 'failed'}: {message}", flush=True)
-            self._json(200 if ok else 502, {"ok": ok, "message": message})
+            if not running.acquire(blocking=False):
+                self._json(429, {"ok": False, "message": "Another action is still running"})
+                return
+            try:
+                with lock:
+                    wait = cooldown["last"] + CONTROL_COOLDOWN_SECONDS - time.time()
+                    if wait > 0:
+                        self._json(429, {"ok": False, "message": f"Wait {int(wait) + 1} s between actions"})
+                        return
+                    cooldown["last"] = time.time()
+                print(f"control: {action} requested by {who}", flush=True)
+                ok, message = controller.run(action)
+                print(f"control: {action} -> {'ok' if ok else 'failed'}: {message}", flush=True)
+                self._json(200 if ok else 502, {"ok": ok, "message": message})
+            finally:
+                running.release()
 
     return Handler

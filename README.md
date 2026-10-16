@@ -161,8 +161,10 @@ sudo ipmitool user priv 3 3 1
 sudo ipmitool channel setaccess 1 3 callin=on ipmi=on link=on privilege=3
 ```
 
-Polling still asks the BMC for User privilege only; Operator is requested just for an action
-you confirmed. Destructive actions (shutdown, reset, power cycle, force off) make you type
+Only Tailscale logins passed with `--control-user` may run them (the installer fills in
+yours). `tailscale serve` sets the `Tailscale-User-Login` header itself, so other tailnet
+devices or scripts can't fake it. Polling asks the BMC for User privilege only; Operator is
+requested just for an action you confirmed (the account itself still holds Operator). Destructive actions (shutdown, reset, power cycle, force off) make you type
 `xeon`. Every action is logged with the Tailscale user who clicked it
 (`journalctl -u xeon-bmc`). Fan-mode changes override the tuned Standard setting.
 

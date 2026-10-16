@@ -485,6 +485,14 @@ def load_host_info(path):
         sys.exit(f"Can't read {path}: {e}")
 
 
+def control_users(args):
+    """Who may run controls. --demo without --control-user allows local, header-less
+    requests (fake controls, nothing real to break)."""
+    if args.control_user:
+        return frozenset(args.control_user)
+    return frozenset({None}) if args.demo else frozenset()
+
+
 def main():
     ap = argparse.ArgumentParser(description="Read-only Supermicro BMC dashboard")
     ap.add_argument("--host")
@@ -509,6 +517,9 @@ def main():
     ap.add_argument("--enable-controls", action="store_true",
                     help="allow power / reset / fan-mode buttons (ipmi source; the BMC user "
                          "needs Operator privilege; every action asks for confirmation)")
+    ap.add_argument("--control-user", action="append", default=[], metavar="LOGIN",
+                    help="Tailscale login allowed to run controls (repeatable). tailscale serve "
+                         "sets Tailscale-User-Login; requests without a matching one are refused")
     ap.add_argument("--demo", action="store_true")
     args = ap.parse_args()
     allowed_hosts = frozenset(LOCAL_HOSTS | {h.strip().lower().rstrip(".")
@@ -535,6 +546,8 @@ def main():
         worker = threading.Thread(target=ipmi_source.ipmi_loop, daemon=True, args=(
             state, ipmi, load_host_info(args.host_info), SLOT_ORDER, args.interval, stop,
             EVENT_LIMIT, LOGIN_RETRY_SECONDS))
+        if args.enable_controls and not args.control_user:
+            ap.error("--enable-controls needs at least one --control-user (your Tailscale login)")
         if args.enable_controls:
             controller = ipmi_source.IpmiControls(ipmi)
     else:
@@ -549,7 +562,8 @@ def main():
         threading.Thread(target=agent_client.agent_loop, daemon=True,
                          args=(state, args.agent_url, max(args.interval, 2.0), stop)).start()
 
-    server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(state, allowed_hosts, controller))
+    server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(
+        state, allowed_hosts, controller, control_users(args)))
     print(f"Xeon BMC running: http://127.0.0.1:{args.port}   (Ctrl+C to quit)")
 
     def shutdown(*_):

@@ -358,16 +358,12 @@
     const focusKey = document.activeElement && document.activeElement.getAttribute
       ? document.activeElement.getAttribute("data-fkey") : null;
     if (s.mode === "demo" && !s.host) s = { ...s, host: XB.demoHost(Date.now() / 1000, 0.45, demoT0), host_error: null };
-    trackLoad(s);
-    renderHeader(s);
-    XB.board.update(s);
-    renderDetail(s);
-    if (prefs.panels.charts) renderCharts(s);
-    if (prefs.panels.util) renderUtil(s);
-    if (prefs.panels.procs) renderProcs(s);
-    if (prefs.panels.events) renderEvents(s);
-    if (prefs.panels.sensors) renderSensors(s);
-    if ($("settings").open) renderControls(s);
+    // Each panel renders on its own: one bad field can't blank the page.
+    const panels = [() => trackLoad(s), () => renderHeader(s), () => XB.board.update(s), () => renderDetail(s),
+      prefs.panels.charts && (() => renderCharts(s)), prefs.panels.util && (() => renderUtil(s)),
+      prefs.panels.procs && (() => renderProcs(s)), prefs.panels.events && (() => renderEvents(s)),
+      prefs.panels.sensors && (() => renderSensors(s)), $("settings").open && (() => renderControls(s))];
+    panels.filter(Boolean).forEach(fn => { try { fn(); } catch (e) { console.error("render:", e); } });
     if (focusKey) {
       const n = document.querySelector(`[data-fkey="${CSS.escape(focusKey)}"]`);
       if (n && n !== document.activeElement) n.focus({ preventScroll: true });

@@ -5,12 +5,21 @@ import ssl
 import urllib.request
 
 AGENT_TIMEOUT = 5  # seconds
+MAX_RESPONSE_BYTES = 1 << 20
+REQUIRED = {"cpu": dict, "memory": dict, "disks": list, "filesystems": list, "net": list, "procs": list}
 
 
 def fetch(url, ctx, timeout=AGENT_TIMEOUT):
     req = urllib.request.Request(url, headers={"Accept": "application/json"})
     with urllib.request.urlopen(req, timeout=timeout, context=ctx) as r:
-        return json.loads(r.read().decode("utf-8", "replace"))
+        return json.loads(r.read(MAX_RESPONSE_BYTES).decode("utf-8", "replace"))
+
+
+def valid(data):
+    """Basic shape check so a broken or hostile agent can't break the UI."""
+    if not isinstance(data, dict) or any(not isinstance(data.get(k), t) for k, t in REQUIRED.items()):
+        return False
+    return isinstance(data["cpu"].get("sockets"), list) and isinstance(data["cpu"].get("per_cpu_pct"), list)
 
 
 def agent_loop(state, url, interval, stop):
@@ -19,7 +28,7 @@ def agent_loop(state, url, interval, stop):
     while not stop.is_set():
         try:
             data = fetch(url, ctx)
-            if not isinstance(data, dict):
+            if not valid(data):
                 raise ValueError("unexpected agent response")
             state.set("host", data)
             state.update(host_error=None)

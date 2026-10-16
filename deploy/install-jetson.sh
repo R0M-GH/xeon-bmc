@@ -52,8 +52,18 @@ install -d -m 700 "$CONF_DIR"
 AGENT_URL="${AGENT_URL:-https://xeon.${TS_NAME#*.}:8766/api/host}"
 # Machine controls (power / reset / fan mode, each confirmed in the UI). Rom asked
 # for them on 2026-10-16; they need the BMC account at Operator level to work.
+# Only this Tailscale login may use them (tailscale serve sets Tailscale-User-Login).
+CONTROL_USER="${CONTROL_USER:-$(tailscale status --self --json | python3 -c \
+  'import sys, json; d = json.load(sys.stdin); print(d["User"][str(d["Self"]["UserID"])]["LoginName"])' 2>/dev/null)}" || true
 EXTRA_ARGS=""
-if [ "${ENABLE_CONTROLS:-1}" = "1" ]; then EXTRA_ARGS="--enable-controls"; fi
+if [ "${ENABLE_CONTROLS:-1}" = "1" ]; then
+  if [ -n "$CONTROL_USER" ]; then
+    EXTRA_ARGS="--enable-controls --control-user $CONTROL_USER"
+    echo "==> Machine controls on, allowed for Tailscale user: $CONTROL_USER"
+  else
+    echo "==> Could not read your Tailscale login; machine controls stay off" >&2
+  fi
+fi
 cat > "$CONF_DIR/config" <<EOF
 BMC_HOST=$BMC_HOST
 BMC_USER=$BMC_USER
