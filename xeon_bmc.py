@@ -49,9 +49,7 @@ import argparse
 import base64
 import getpass
 import json
-import math
 import os
-import random
 import re
 import signal
 import ssl
@@ -60,107 +58,19 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from collections import deque
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlsplit
+from http.server import ThreadingHTTPServer
 
+import agent_client
 import ipmi_source
+from bmc_common import EVENT_LIMIT, SLOT_ORDER, State, fmt_code, post_stage  # noqa: F401
+from demo_source import DemoControls, demo_loop
+from web import LOCAL_HOSTS, host_allowed, make_handler  # noqa: F401
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-HISTORY_SECONDS = 600  # keep 10 minutes of temperature / power history
-EVENT_LIMIT = 12  # events kept in the state object
 LOG_FETCH_LIMIT = 30  # max log entries fetched one by one per slow poll
 LOGIN_RETRY_SECONDS = 60  # retry session login at most this often
-# Host headers always accepted. Anything else (DNS rebinding) gets a 403.
-LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
 # systemd LoadCredential= name for the password (see deploy/xeon-bmc.service)
 CREDENTIAL_NAME = "bmc-password"
-
-# X11 dual-socket "2-1-1" layout: 8 slots per CPU. Order = physical grouping
-# by memory controller (iMC0 = A/B/C, iMC1 = D/E/F).
-SLOT_ORDER = ["A1", "A2", "B1", "C1", "D1", "D2", "E1", "F1"]
-
-
-# --------------------------------------------------------------------------
-# POST code hints (AMI Aptio + Intel Purley). Approximate stage only.
-# --------------------------------------------------------------------------
-def post_stage(code):
-    """Return a short human hint for a POST code like '0xB2' or 'B2'."""
-    if code is None:
-        return None
-    try:
-        v = int(str(code).lower().replace("0x", ""), 16)
-    except ValueError:
-        return None
-    if v == 0x00:
-        return "Off or handed off to the OS"
-    if 0x01 <= v <= 0x0F:
-        return "Early CPU init (SEC)"
-    if 0x10 <= v <= 0x2F:
-        return "CPU / chipset init (PEI)"
-    if 0x30 <= v <= 0x4F:
-        return "Post-memory init (PEI)"
-    if 0x50 <= v <= 0x5F:
-        return "PEI error (often memory)"
-    if 0x60 <= v <= 0x8F:
-        return "Loading drivers (DXE)"
-    if 0x90 <= v <= 0xAF:
-        return "Finding boot devices (BDS)"
-    if 0xB0 <= v <= 0xBF:
-        return "Memory training"
-    if 0xC0 <= v <= 0xDF:
-        return "Late boot / option ROMs"
-    if 0xE0 <= v <= 0xEF:
-        return "Resume from sleep (S3)"
-    if 0xF0 <= v <= 0xFF:
-        return "BIOS recovery"
-    return None
-
-
-# --------------------------------------------------------------------------
-# Shared state
-# --------------------------------------------------------------------------
-class State:
-    def __init__(self, mode, host):
-        self.lock = threading.Lock()
-        self.data = {
-            "mode": mode,
-            "ts": time.time(),
-            "bmc": {"host": host, "firmware": None, "reachable": False, "error": None},
-            "system": {},
-            "post": {"code": None, "stage": None, "available": False},
-            "cpus": [],
-            "memory": {"total_gib": None, "slots": []},
-            "temps": [],
-            "fans": [],
-            "power": {"watts": None, "available": False},
-            "events": [],
-            "history": {"t": [], "cpu1": [], "cpu2": [], "watts": []},
-        }
-        self._hist = {k: deque() for k in ("t", "cpu1", "cpu2", "watts")}
-
-    def update(self, **kw):
-        with self.lock:
-            for k, v in kw.items():
-                if isinstance(v, dict) and isinstance(self.data.get(k), dict):
-                    self.data[k].update(v)
-                else:
-                    self.data[k] = v
-            self.data["ts"] = time.time()
-
-    def push_history(self, cpu1, cpu2, watts):
-        with self.lock:
-            now = time.time()
-            for key, val in (("t", now), ("cpu1", cpu1), ("cpu2", cpu2), ("watts", watts)):
-                self._hist[key].append(val)
-            while self._hist["t"] and now - self._hist["t"][0] > HISTORY_SECONDS:
-                for d in self._hist.values():
-                    d.popleft()
-            self.data["history"] = {k: list(v) for k, v in self._hist.items()}
-
-    def snapshot(self):
-        with self.lock:
-            return json.loads(json.dumps(self.data))
 
 
 # --------------------------------------------------------------------------
@@ -434,13 +344,6 @@ def norm_events(items, limit=EVENT_LIMIT):
     return ev[:limit]
 
 
-def fmt_code(code):
-    if code is None:
-        return None
-    c = str(code).strip().upper().replace("0X", "")
-    return "0x" + c.zfill(2)
-
-
 # --------------------------------------------------------------------------
 # Pollers
 # --------------------------------------------------------------------------
@@ -489,149 +392,6 @@ def live_loop(state, rf, interval, stop):
             state.update(bmc={"reachable": False, "error": type(e).__name__ + ": " + str(e)[:120]})
         tick += 1
         stop.wait(interval)
-
-
-def demo_loop(state, interval, stop):
-    """Simulated boot: off -> POST codes -> memory training -> OS -> idle/load."""
-    rnd = random.Random(42)
-    boot = [
-        ("0x19", 2), ("0x2B", 2), ("0xB0", 3), ("0xB7", 3), ("0xBF", 2),
-        ("0x32", 2), ("0x4F", 2), ("0x60", 2), ("0x79", 2), ("0x92", 3),
-        ("0xA0", 2), ("0xAD", 2), ("0x00", 0),
-    ]
-    slots = []
-    for cpu in ("P1", "P2"):
-        for s in SLOT_ORDER:
-            if s in ("A1", "D1"):
-                slots.append({"cpu": cpu, "slot": s, "kind": "dram", "gib": 16, "speed": 2666,
-                              "health": "OK", "part": "MTA18ASF2G72PZ-2G9E1"})
-            elif s in ("A2", "D2"):
-                slots.append({"cpu": cpu, "slot": s, "kind": "pmem", "gib": 128, "speed": 2666,
-                              "health": "OK", "part": "NMA1XBD128GQS"})
-            else:
-                slots.append({"cpu": cpu, "slot": s, "kind": "empty"})
-    state.update(
-        bmc={"host": "demo", "firmware": "01.74.19", "reachable": True, "error": None},
-        cpus=[
-            {"socket": "CPU1", "model": "Intel(R) Xeon(R) Gold 6252 CPU @ 2.10GHz",
-             "cores": 24, "threads": 48, "max_mhz": 3700, "health": "OK"},
-            {"socket": "CPU2", "model": "Intel(R) Xeon(R) Gold 6252 CPU @ 2.10GHz",
-             "cores": 24, "threads": 48, "max_mhz": 3700, "health": "OK"},
-        ],
-        memory={"total_gib": 64, "slots": slots},
-    )
-    t0 = time.time()
-    phase_start = t0
-    idx = -1  # -1 = powered off
-    base_events = [
-        {"time": "2026-10-12T17:20:04", "severity": "OK", "message": "Chassis intrusion cleared"},
-        {"time": "2026-10-12T17:18:51", "severity": "Warning",
-         "message": "FAN3 lower critical: going low (150 RPM)"},
-        {"time": "2026-10-12T17:18:40", "severity": "OK", "message": "BMC firmware 01.74.19 started"},
-    ]
-    events = list(base_events)
-    c1 = c2 = 31.0
-    while not stop.is_set():
-        now = time.time()
-        el = now - phase_start
-        if idx == -1 and el > 4:
-            idx, phase_start = 0, now
-            events.insert(0, {"time": time.strftime("%Y-%m-%dT%H:%M:%S"), "severity": "OK",
-                              "message": "Power on via front panel button"})
-        elif 0 <= idx < len(boot) - 1 and el > boot[idx][1]:
-            idx, phase_start = idx + 1, now
-            if boot[idx][0] == "0x00":
-                events.insert(0, {"time": time.strftime("%Y-%m-%dT%H:%M:%S"), "severity": "OK",
-                                  "message": "OS boot: Debian GNU/Linux 13 (trixie)"})
-        powered = idx >= 0
-        os_up = idx == len(boot) - 1
-        code = boot[idx][0] if powered else None
-        load = 0.5 + 0.5 * math.sin((now - t0) / 25) if os_up else (0.35 if powered else 0)
-        target1 = 31 + (9 + 30 * load if powered else 0)
-        target2 = 31 + (7 + 28 * load if powered else 0)
-        c1 += (target1 - c1) * 0.18 + rnd.uniform(-0.4, 0.4)
-        c2 += (target2 - c2) * 0.18 + rnd.uniform(-0.4, 0.4)
-        watts = round(95 + 230 * load + rnd.uniform(-6, 6)) if powered else 9
-        fan = lambda base: round(base + (900 * load if powered else 0) + rnd.uniform(-25, 25)) if powered else 0
-        temps = [
-            {"name": "CPU1 Temp", "c": round(c1), "warn": 85, "crit": 90, "health": "OK"},
-            {"name": "CPU2 Temp", "c": round(c2), "warn": 85, "crit": 90, "health": "OK"},
-            {"name": "System Temp", "c": round(28 + 6 * load), "warn": 80, "crit": 85, "health": "OK"},
-            {"name": "PCH Temp", "c": round(41 + 8 * load), "warn": 90, "crit": 95, "health": "OK"},
-            {"name": "Peripheral Temp", "c": round(33 + 5 * load), "warn": 80, "crit": 85, "health": "OK"},
-        ]
-        fans = [
-            {"name": "FAN1", "rpm": fan(700), "health": "OK"},
-            {"name": "FAN2", "rpm": fan(680), "health": "OK"},
-            {"name": "FAN3", "rpm": fan(560), "health": "OK"},
-            {"name": "FAN4", "rpm": fan(1250), "health": "OK"},
-            {"name": "FANA", "rpm": fan(1300), "health": "OK"},
-        ]
-        state.update(
-            system={"manufacturer": "Supermicro", "model": "X11DAi-N", "bios": "4.7",
-                    "power": "On" if powered else "Off", "health": "OK",
-                    "hostname": "xeon", "cpu_count": 2, "memory_gib": 64,
-                    "boot_progress": "OSRunning" if os_up else ("SystemHardwareInitializationComplete" if powered else None)},
-            temps=temps, fans=fans,
-            power={"watts": watts, "available": True},
-            post={"code": code, "stage": post_stage(code) if powered else "Powered off", "available": True},
-            events=events[:12],
-        )
-        state.push_history(round(c1, 1), round(c2, 1), watts)
-        stop.wait(min(interval, 1.0))
-
-
-# --------------------------------------------------------------------------
-# Local web server (127.0.0.1 only)
-# --------------------------------------------------------------------------
-def host_allowed(host_header, allowed):
-    """Accept only local or explicitly allowed Host names. Binding to
-    127.0.0.1 alone does not stop DNS rebinding from a malicious web page."""
-    if not host_header:
-        return False
-    h = host_header.strip().lower()
-    port = ""
-    if h.startswith("["):  # "[::1]:8765"
-        h, _, rest = h[1:].partition("]")
-        if rest and not rest.startswith(":"):
-            return False
-        port = rest[1:]
-    elif h.count(":") == 1:  # "name:8765"
-        h, port = h.split(":", 1)
-    if port and not port.isdigit():
-        return False
-    return h.rstrip(".") in allowed
-
-
-def make_handler(state, allowed_hosts=frozenset(LOCAL_HOSTS)):
-    page_path = os.path.join(HERE, "index.html")
-
-    class Handler(BaseHTTPRequestHandler):
-        def log_message(self, *a):
-            pass
-
-        def _send(self, code, body, ctype):
-            self.send_response(code)
-            self.send_header("Content-Type", ctype)
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.end_headers()
-            self.wfile.write(body)
-
-        def do_GET(self):
-            if not host_allowed(self.headers.get("Host"), allowed_hosts):
-                self._send(403, b"forbidden host (see --allow-host)", "text/plain")
-                return
-            path = urlsplit(self.path).path  # ignore ?demo and other queries
-            if path in ("/", "/index.html"):
-                with open(page_path, "rb") as f:
-                    self._send(200, f.read(), "text/html; charset=utf-8")
-            elif path == "/api/state":
-                self._send(200, json.dumps(state.snapshot()).encode(), "application/json")
-            else:
-                self._send(404, b"not found", "text/plain")
-
-    return Handler
 
 
 CHECK_PATHS = [
@@ -743,6 +503,12 @@ def main():
                          "(needs Supermicro's DCMS/OOB license on X11)")
     ap.add_argument("--host-info", default=os.path.join(HERE, "host_info.json"), metavar="PATH",
                     help="static CPU / DIMM facts for the ipmi source")
+    ap.add_argument("--agent-url", metavar="URL",
+                    help="xeon_agent.py endpoint for CPU/RAM/disk/net use, "
+                         "e.g. https://xeon.<tailnet>.ts.net:8766/api/host")
+    ap.add_argument("--enable-controls", action="store_true",
+                    help="allow power / reset / fan-mode buttons (ipmi source; the BMC user "
+                         "needs Operator privilege; every action asks for confirmation)")
     ap.add_argument("--demo", action="store_true")
     args = ap.parse_args()
     allowed_hosts = frozenset(LOCAL_HOSTS | {h.strip().lower().rstrip(".")
@@ -758,15 +524,19 @@ def main():
 
     state = State("demo" if args.demo else "live", "demo" if args.demo else args.host)
     stop = threading.Event()
-    rf = ipmi = None
+    rf = ipmi = controller = None
 
     if args.demo:
         worker = threading.Thread(target=demo_loop, args=(state, args.interval, stop), daemon=True)
+        if args.enable_controls:
+            controller = DemoControls(ipmi_source.controls_state(True)["actions"])
     elif args.source == "ipmi":
         ipmi = make_ipmi(args)
         worker = threading.Thread(target=ipmi_source.ipmi_loop, daemon=True, args=(
             state, ipmi, load_host_info(args.host_info), SLOT_ORDER, args.interval, stop,
             EVENT_LIMIT, LOGIN_RETRY_SECONDS))
+        if args.enable_controls:
+            controller = ipmi_source.IpmiControls(ipmi)
     else:
         pw = read_password(args.user, args.host, args.password_file)
         rf = Redfish(args.host, args.user, pw, ca_cert=args.ca_cert)
@@ -774,8 +544,12 @@ def main():
             print("Note: skipping TLS certificate checks for the BMC (self-signed). LAN/VPN only.")
         worker = threading.Thread(target=live_loop, args=(state, rf, args.interval, stop), daemon=True)
     worker.start()
+    state.set("controls", ipmi_source.controls_state(controller is not None))
+    if args.agent_url:
+        threading.Thread(target=agent_client.agent_loop, daemon=True,
+                         args=(state, args.agent_url, max(args.interval, 2.0), stop)).start()
 
-    server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(state, allowed_hosts))
+    server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(state, allowed_hosts, controller))
     print(f"Xeon BMC running: http://127.0.0.1:{args.port}   (Ctrl+C to quit)")
 
     def shutdown(*_):

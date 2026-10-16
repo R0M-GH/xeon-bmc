@@ -7,7 +7,8 @@
 # - asks for the read-only BMC user's password once (input hidden) and stores it
 #   root-only in /etc/xeon-bmc/bmc-password. Re-run with RESET_PASSWORD=1 to change it.
 # - installs ipmitool if missing (the default data source; Redfish needs a license)
-# - installs and starts the xeon-bmc systemd service (127.0.0.1:8765)
+# - installs and starts the xeon-bmc systemd service (127.0.0.1:8765), polling the
+#   xeon's host agent (AGENT_URL) and with machine controls on (ENABLE_CONTROLS=0 to turn off)
 # - publishes it to the tailnet only with `tailscale serve` on HTTPS port 8443
 #   (port 443 is left alone; T3 Code uses it). Never Funnel.
 set -euo pipefail
@@ -39,16 +40,27 @@ fi
 
 echo "==> Installing app to $APP_DIR"
 install -d -m 755 "$APP_DIR"
-install -m 644 "$SRC_DIR/xeon_bmc.py" "$SRC_DIR/ipmi_source.py" "$SRC_DIR/index.html" \
-  "$SRC_DIR/host_info.json" "$APP_DIR/"
+install -m 644 "$SRC_DIR"/xeon_bmc.py "$SRC_DIR"/ipmi_source.py "$SRC_DIR"/bmc_common.py \
+  "$SRC_DIR"/web.py "$SRC_DIR"/demo_source.py "$SRC_DIR"/agent_client.py \
+  "$SRC_DIR"/index.html "$SRC_DIR"/host_info.json "$APP_DIR/"
+install -d -m 755 "$APP_DIR/static"
+install -m 644 "$SRC_DIR"/static/* "$APP_DIR/static/"
 
 echo "==> Writing $CONF_DIR/config"
 install -d -m 700 "$CONF_DIR"
+# The xeon's task-manager agent (deploy/install-xeon-agent.sh), same tailnet.
+AGENT_URL="${AGENT_URL:-https://xeon.${TS_NAME#*.}:8766/api/host}"
+# Machine controls (power / reset / fan mode, each confirmed in the UI). Rom asked
+# for them on 2026-10-16; they need the BMC account at Operator level to work.
+EXTRA_ARGS=""
+if [ "${ENABLE_CONTROLS:-1}" = "1" ]; then EXTRA_ARGS="--enable-controls"; fi
 cat > "$CONF_DIR/config" <<EOF
 BMC_HOST=$BMC_HOST
 BMC_USER=$BMC_USER
 PORT=$PORT
 ALLOW_HOST=$TS_NAME
+AGENT_URL=$AGENT_URL
+EXTRA_ARGS=$EXTRA_ARGS
 EOF
 chmod 600 "$CONF_DIR/config"
 

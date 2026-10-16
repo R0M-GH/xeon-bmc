@@ -4,21 +4,25 @@ Context for Claude Code working in this repo.
 
 ## What this is
 
-Xeon BMC: a read-only live dashboard for a Supermicro BMC (Redfish), for Rom's dual-Xeon
-workstation. Two files do everything:
+Xeon BMC: a live dashboard for a Supermicro BMC plus the host itself, for Rom's dual-Xeon
+workstation. Python standard library + one `ipmitool` binary, plain JS, no build step.
 
-- `xeon_bmc.py`: Python 3 standard library only. Polls the BMC, normalizes the data into
-  one state object, serves `index.html` and `/api/state` on 127.0.0.1. `--demo`
-  simulates a boot without a BMC. `--source redfish` keeps the original Redfish client.
-- `ipmi_source.py`: the default data source. Runs read-only `ipmitool -I lanplus -L USER`
-  commands and parses the text. Redfish on this board needs Supermicro's paid DCMS/OOB
-  license (403 "Not licensed" for a User account), so IPMI is what actually works.
+- `xeon_bmc.py`: entry point. Arg parsing, the Redfish client (only useful with a license),
+  password handling, `--check`.
+- `ipmi_source.py`: the default data source. Read-only `ipmitool -I lanplus -L USER` polls
+  and parsers. Also the fixed list of machine-control commands (run with `-L OPERATOR`).
+  Redfish on this board needs Supermicro's paid DCMS/OOB license (403 "Not licensed").
+- `bmc_common.py` (State, constants, POST stages), `demo_source.py` (`--demo`),
+  `web.py` (HTTP server: static allowlist, CSP, `/api/state`, `/api/control`),
+  `agent_client.py` (polls the host agent).
+- `agent/xeon_agent.py`: read-only task-manager agent that runs ON the xeon (reads /proc and
+  /sys), serves `/api/host` on 127.0.0.1:8766, published with `tailscale serve`.
+- `index.html` + `static/`: the UI. `board.js` is the interactive board diagram (built once,
+  updated in place), `app.js` rendering/settings/controls, `charts.js` helpers,
+  `demo.js` the in-browser simulation (`?demo`, or when no helper answers). `#cpu2` style
+  hashes preselect a board part.
 - `host_info.json`: static CPU models and DIMM layout that IPMI can't report.
-- `index.html`: the whole UI (vanilla JS + inline SVG, no build step, no external
-  requests). Polls `/api/state` every second. If no helper answers on first load, or the
-  URL has `?demo`, it runs an in-browser simulation.
-- `deploy/`: systemd unit + `install-jetson.sh` (runs it on the Jetson, password via
-  `LoadCredential`, published with `tailscale serve --https=8443`).
+- `deploy/`: systemd units and installers for the Jetson (dashboard) and the xeon (agent).
 - `tests/`: stdlib `unittest`. Run `python3 -m unittest discover -s tests`.
 
 ## Hardware it targets
@@ -43,14 +47,19 @@ defensively in `norm_snooping`).
 
 ## Rules (do not break)
 
-- **Read-only.** Only GETs to the BMC, plus session login/logout. No power, reset,
-  settings, or log-clear actions unless Rom explicitly asks, and then behind a confirm.
+- **Read-only by default.** Polling only reads. Machine controls (power, reset, fan mode,
+  identify) exist because Rom asked on 2026-10-16: they are off unless `--enable-controls`,
+  each is a fixed command in `ipmi_source.CONTROL_ACTIONS` (no user input reaches argv),
+  every click needs a confirm (destructive ones need typing "xeon"), the endpoint requires
+  same-origin + `X-Xeon-BMC: 1`, and it is rate limited. Never add log-clear or BMC
+  settings changes.
 - **Bind to 127.0.0.1 only.** Never add a 0.0.0.0 default. Never suggest exposing the
   BMC or this helper to the internet; remote access goes through Tailscale (`serve`,
   never Funnel). Keep the Host header check; add names with `--allow-host`.
 - **No secrets in the repo.** Password comes from a prompt or `BMC_PASSWORD`. Never log
   it, never write it to disk, never commit `.env`. No photos of the BMC password sticker.
-- **Untrusted strings.** BMC data goes into the DOM with `textContent`, never `innerHTML`.
+- **Untrusted strings.** BMC and host data go into the DOM as text (`XB.el` uses text
+  nodes), never `innerHTML`. Scripts load only from `static/` (CSP `script-src 'self'`).
 - Keep it dependency-free (stdlib Python, no npm, no CDN) unless Rom asks. Exception
   Rom approved: the `ipmitool` binary for the IPMI source.
 - Never pass the BMC password in argv (`-P`); use `-f file` or `-E` (IPMI_PASSWORD).

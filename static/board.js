@@ -1,0 +1,283 @@
+/* Interactive top-down view of the X11DAi-N. Built once, then update(state)
+   only changes attributes and text, so animations don't restart every poll.
+   Layout is approximate (component positions, not exact board coordinates). */
+"use strict";
+window.XB = window.XB || {};
+(function (XB) {
+  // Site facts not available from the BMC.
+  const CONFIG = {
+    cpuFans: { cpu1: "FAN1", cpu2: "FAN5" },        // Noctua coolers per socket
+    gpu: { slot: 2, name: "GT 1030 (unused)" },    // PCIe slot holding a card
+    nvme: "P4610 3.2 TB (boot) · P4800X 375 GB",
+  };
+  const LEFT_BANK = ["C1", "B1", "A2", "A1"];     // outer -> inner
+  const RIGHT_BANK = ["D1", "D2", "E1", "F1"];    // inner -> outer
+  // [cx, cy, r, label side]. CPU coolers sit above their sockets; the other
+  // headers run down the right edge below the NVMe connectors.
+  const FAN_POS = { FAN1: [275, 38, 16, "below"], FAN5: [675, 38, 16, "below"], FAN2: [962, 318, 10, "left"],
+    FAN3: [962, 346, 10, "left"], FAN4: [962, 374, 10, "left"], FAN6: [962, 402, 10, "left"], FANA: [962, 430, 10, "left"] };
+
+  const parts = {};   // id -> { g, title, kind, refs }
+  let svg, tip, selected = null, onSelect = () => {};
+
+  function part(id, kind, title, cls, attrs = {}) {
+    const g = XB.sv("g", Object.assign({ class: `part ${cls}`, tabindex: 0, role: "button",
+      "aria-label": title, "data-id": id }, attrs));
+    parts[id] = { g, kind, title, refs: {} };
+    return g;
+  }
+
+  function build(container) {
+    const { sv } = XB;
+    svg = sv("svg", { class: "board", viewBox: "0 0 1000 660", role: "group",
+      "aria-label": "Motherboard: click a component for details" });
+    svg.appendChild(sv("rect", { class: "pcb", x: 10, y: 10, width: 980, height: 640, rx: 18 }));
+    [[34, 34], [966, 640 - 14], [34, 626], [480, 394]].forEach(([x, y]) =>
+      svg.appendChild(sv("circle", { class: "hole", cx: x, cy: y, r: 7 })));
+    ["M60 60 H90 V420 H690", "M60 108 H80 V610 H640", "M350 245 H500", "M182 400 H780 V430",
+     "M640 470 H690", "M900 290 V430"].forEach(d => svg.appendChild(sv("path", { class: "trace", d })));
+    svg.appendChild(sv("text", { class: "silk big", x: 80, y: 636 }, "SUPERMICRO X11DAi-N"));
+    svg.appendChild(sv("text", { class: "silk", x: 330, y: 636 }, "layout approximate · click a part"));
+
+    buildIO(); buildSockets(); buildFans(); buildLower();
+    container.appendChild(svg);
+    tip = XB.el("div", { class: "tooltip", role: "status" });
+    container.appendChild(tip);
+
+    svg.addEventListener("click", (e) => { const g = e.target.closest(".part"); if (g) select(g.dataset.id); });
+    svg.addEventListener("keydown", (e) => {
+      const g = e.target.closest(".part");
+      if (g && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); select(g.dataset.id); }
+    });
+    svg.addEventListener("pointermove", (e) => {
+      const g = e.target.closest(".part");
+      if (!g) { tip.style.display = "none"; return; }
+      const p = parts[g.dataset.id];
+      tip.replaceChildren(XB.el("div", { class: "tt-title" }, p.title),
+        XB.el("div", { class: "tt-val" }, p.summary || "—"));
+      tip.style.display = "block";
+      const r = container.getBoundingClientRect();
+      tip.style.left = Math.min(e.clientX - r.left + 14, r.width - tip.offsetWidth - 6) + "px";
+      tip.style.top = (e.clientY - r.top + 14) + "px";
+    });
+    svg.addEventListener("pointerleave", () => { tip.style.display = "none"; });
+  }
+
+  function buildIO() {
+    const { sv } = XB;
+    [["lan1", "LAN1 · BMC shared port", 40, "LAN1"], ["lan2", "LAN2 · OS network", 88, "LAN2"],
+     ["vga", "Onboard VGA (from the BMC chip)", 140, "VGA"], ["usb", "Rear USB", 184, "USB"]].forEach(([id, title, y, lbl]) => {
+      const g = part(id, "port", title, "port");
+      g.appendChild(sv("rect", { class: "body", x: 16, y, width: 46, height: id === "usb" ? 46 : 38, rx: 4 }));
+      g.appendChild(sv("text", { class: "silk", x: 39, y: y + 23, "text-anchor": "middle" }, lbl));
+      const led = sv("circle", { cx: 56, cy: y + 7, r: 3.5, fill: "var(--text-muted)" });
+      g.appendChild(led); parts[id].refs.led = led;
+      svg.appendChild(g);
+    });
+  }
+
+  function buildSockets() {
+    const { sv } = XB;
+    [["cpu1", "P1", 100], ["cpu2", "P2", 500]].forEach(([id, cpu, gx]) => {
+      const n = id.slice(-1);
+      // memory VRMs above the DIMM banks, CPU VRM between them
+      vrm(`vrm-${cpu.toLowerCase()}abc`, `VRM${cpu}ABC Temp`, `Memory VRM ${cpu} A/B/C`, gx, 74, 82, 30);
+      vrm(`vrm-${cpu.toLowerCase()}def`, `VRM${cpu}DEF Temp`, `Memory VRM ${cpu} D/E/F`, gx + 268, 74, 82, 30);
+      vrm(`vrm-cpu${n}`, `VRMCpu${n} Temp`, `CPU${n} VRM`, gx + 115, 118, 120, 32);
+      [[LEFT_BANK, gx], [RIGHT_BANK, gx + 268]].forEach(([bank, bx]) => bank.forEach((slot, i) => {
+        const did = `dimm-${cpu}-${slot}`;
+        const g = part(did, "dimm", `${cpu}-DIMM${slot}`, "dimm");
+        const x = bx + i * 22;
+        const body = sv("rect", { class: "body empty", x, y: 162, width: 16, height: 210, rx: 3 });
+        const cap = sv("rect", { class: "cap", x: x + 2, y: 165, width: 12, height: 10, rx: 2, fill: "transparent" });
+        g.append(body, cap, sv("text", { class: "silk", x: x + 8, y: 388, "text-anchor": "middle" }, slot));
+        Object.assign(parts[did].refs, { body, cap, cpu, slot });
+        svg.appendChild(g);
+      }));
+      const g = part(id, "cpu", `CPU${n} · socket ${cpu}`, "socket");
+      const cx = gx + 175, cy = 262;
+      const halo = sv("rect", { class: "heatfill", x: gx + 94, y: 176, width: 162, height: 172, rx: 12, fill: "transparent", opacity: 0.55 });
+      const body = sv("rect", { class: "body", x: gx + 100, y: 182, width: 150, height: 160, rx: 8 });
+      const ihs = sv("rect", { class: "ihs", x: gx + 114, y: 196, width: 122, height: 132, rx: 4 });
+      const C = 2 * Math.PI * 50;
+      const track = sv("circle", { class: "ring-track", cx, cy, r: 50 });
+      const ring = sv("circle", { class: "ring", cx, cy, r: 50, stroke: `var(--series-${n})`,
+        "stroke-dasharray": C.toFixed(1), "stroke-dashoffset": C.toFixed(1), transform: `rotate(-90 ${cx} ${cy})` });
+      const temp = sv("text", { class: "val inv", x: cx, y: cy + 2, "text-anchor": "middle", style: "font-size:24px" }, "—");
+      const util = sv("text", { class: "val small inv", x: cx, y: cy + 22, "text-anchor": "middle" }, "");
+      g.append(halo, body, ihs, track, ring, temp, util,
+        sv("text", { class: "silk big", x: gx + 175, y: 362, "text-anchor": "middle" }, `CPU${n}`));
+      Object.assign(parts[id].refs, { halo, ring, temp, util, C });
+      svg.appendChild(g);
+    });
+  }
+
+  function vrm(id, sensor, title, x, y, w, h) {
+    const { sv } = XB;
+    const g = part(id, "vrm", title, "vrm");
+    const heat = sv("rect", { class: "heatfill", x: x - 3, y: y - 3, width: w + 6, height: h + 6, rx: 6, fill: "transparent", opacity: 0.5 });
+    const body = sv("rect", { class: "body", x, y, width: w, height: h, rx: 4 });
+    const val = sv("text", { class: "val small", x: x + w / 2, y: y + h / 2 + 4, "text-anchor": "middle" }, "VRM");
+    g.append(heat, body, val);
+    Object.assign(parts[id].refs, { heat, val, sensor });
+    svg.appendChild(g);
+  }
+
+  function buildFans() {
+    const { sv } = XB;
+    Object.entries(FAN_POS).forEach(([name, [cx, cy, r, side]]) => {
+      const id = "fan-" + name;
+      const g = part(id, "fan", name, "fan");
+      const frame = sv("circle", { class: "frame body", cx, cy, r });
+      const blades = sv("g", { class: "blades" });
+      for (let i = 0; i < 4; i++)
+        blades.appendChild(sv("ellipse", { cx, cy: cy - r * 0.48, rx: r * 0.22, ry: r * 0.42,
+          transform: `rotate(${i * 90} ${cx} ${cy})` }));
+      blades.appendChild(sv("circle", { cx, cy, r: r * 0.2 }));
+      const label = side === "left"
+        ? sv("text", { class: "silk", x: cx - r - 6, y: cy + 4, "text-anchor": "end" }, name)
+        : sv("text", { class: "silk", x: cx, y: cy + r + 12, "text-anchor": "middle" }, name);
+      g.append(frame, blades, label);
+      Object.assign(parts[id].refs, { blades, label, name, spin: null });
+      svg.appendChild(g);
+    });
+  }
+
+  function buildLower() {
+    const { sv } = XB;
+    for (let i = 0; i < 6; i++) {
+      const id = `slot-${i + 1}`, y = 428 + i * 30;
+      const occupied = CONFIG.gpu && CONFIG.gpu.slot === i + 1;
+      const g = part(id, "pcie", `PCIe slot ${i + 1}`, "slot" + (occupied ? " occupied" : ""));
+      g.append(sv("rect", { class: "body", x: 100, y, width: 540, height: 14, rx: 3 }),
+        sv("text", { class: "silk", x: 108, y: y + 11 }, occupied ? `SLOT${i + 1} · ${CONFIG.gpu.name}` : `SLOT${i + 1}`));
+      svg.appendChild(g);
+    }
+    chip("bmc", "BMC · ASPEED AST2500", 690, 428, 90, 64, "AST2500");
+    chip("pch", "PCH · Intel C621", 800, 428, 110, 84, "C621");
+    const m2 = part("m2", "m2", "M.2 slot", "slot");
+    m2.append(sv("rect", { class: "body", x: 690, y: 548, width: 250, height: 18, rx: 3 }));
+    const m2v = sv("text", { class: "silk", x: 698, y: 561 }, "M.2");
+    m2.appendChild(m2v); parts.m2.refs.val = m2v;
+    svg.appendChild(m2);
+    const nv = part("nvme", "nvme", "NVMe / U.2 drives", "port");
+    nv.append(sv("rect", { class: "body", x: 900, y: 130, width: 62, height: 160, rx: 5 }),
+      sv("text", { class: "silk", x: 931, y: 214, "text-anchor": "middle", transform: "rotate(-90 931 210)" }, "NVMe U.2"));
+    svg.appendChild(nv);
+    sensorDot("sys", "System Temp", "System temperature sensor", 470, 404);
+    sensorDot("periph", "Peripheral Temp", "Peripheral temperature sensor", 660, 610);
+  }
+
+  function chip(id, title, x, y, w, h, lbl) {
+    const { sv } = XB;
+    const g = part(id, id, title, "chipbox");
+    const heat = sv("rect", { class: "heatfill", x: x - 4, y: y - 4, width: w + 8, height: h + 8, rx: 8, fill: "transparent", opacity: 0.5 });
+    const val = sv("text", { class: "val small inv", x: x + w / 2, y: y + h / 2 + 16, "text-anchor": "middle" }, "");
+    g.append(heat, sv("rect", { class: "body", x, y, width: w, height: h, rx: 5 }),
+      sv("text", { class: "val small inv", x: x + w / 2, y: y + h / 2 - 2, "text-anchor": "middle" }, lbl), val);
+    Object.assign(parts[id].refs, { heat, val });
+    svg.appendChild(g);
+  }
+
+  function sensorDot(id, sensor, title, cx, cy) {
+    const { sv } = XB;
+    const g = part(id, "sensor", title, "sensor");
+    const dot = sv("circle", { class: "body heatfill", cx, cy, r: 8, fill: "var(--surface-3)" });
+    const val = sv("text", { class: "val small", x: cx + 14, y: cy + 4 }, "");
+    g.append(dot, val);
+    Object.assign(parts[id].refs, { dot, val, sensor });
+    svg.appendChild(g);
+  }
+
+  /* ---------- live update ---------- */
+  function heatColor(c, warn) {
+    const h = XB.heat(c, warn);
+    return h == null ? "transparent" : `var(--heat-${h})`;
+  }
+
+  function update(s) {
+    if (!svg) return;
+    const temps = Object.fromEntries((s.temps || []).map(t => [t.name, t]));
+    const fans = Object.fromEntries((s.fans || []).map(f => [f.name, f]));
+    const slots = Object.fromEntries(((s.memory || {}).slots || []).map(m => [`dimm-${m.cpu}-${m.slot}`, m]));
+    const host = s.host, on = (s.system || {}).power === "On";
+    const sockets = host && host.cpu ? [...host.cpu.sockets].sort((a, b) => a.id - b.id) : [];
+
+    ["cpu1", "cpu2"].forEach((id, i) => {
+      const p = parts[id], t = temps[`CPU${i + 1} Temp`], sock = sockets[i];
+      p.refs.temp.textContent = t ? XB.temp(t.c, false) : (on ? "—" : "off");
+      p.refs.halo.setAttribute("fill", t ? heatColor(t.c, t.warn) : "transparent");
+      const pct = sock ? sock.pct : 0;
+      p.refs.ring.setAttribute("stroke-dashoffset", (p.refs.C * (1 - pct / 100)).toFixed(1));
+      p.refs.util.textContent = sock ? `${XB.pct(pct)} load` : "";
+      const fan = fans[CONFIG.cpuFans[id]];
+      p.summary = [t ? XB.temp(t.c) : "no reading", sock ? `${XB.pct(pct)} load` : null,
+        fan ? `${CONFIG.cpuFans[id]} ${Math.round(fan.rpm)} RPM` : null].filter(Boolean).join(" · ");
+    });
+    Object.entries(slots).forEach(([id, m]) => {
+      const p = parts[id];
+      if (!p) return;
+      p.refs.body.setAttribute("class", "body " + m.kind);
+      p.refs.cap.setAttribute("fill", m.temp != null ? heatColor(m.temp, 80) : "transparent");
+      const name = { dram: "DRAM", pmem: "Optane PMem", empty: "Empty", fault: "Fault / missing" }[m.kind];
+      p.summary = [m.gib ? `${m.gib} GB ${name}` : name, m.temp != null ? XB.temp(m.temp) : null].filter(Boolean).join(" · ");
+    });
+    Object.values(parts).filter(p => p.kind === "vrm" || p.kind === "sensor").forEach(p => {
+      const t = temps[p.refs.sensor];
+      const color = t ? heatColor(t.c, t.warn) : "transparent";
+      if (p.refs.heat) p.refs.heat.setAttribute("fill", color);
+      if (p.refs.dot) p.refs.dot.setAttribute("fill", t ? color : "var(--surface-3)");
+      p.refs.val.textContent = t ? XB.temp(t.c, false) : (p.kind === "vrm" ? "VRM" : "");
+      p.summary = t ? `${XB.temp(t.c)} (warn ${XB.temp(t.warn)})` : "no reading";
+    });
+    Object.keys(FAN_POS).forEach(name => {
+      const p = parts["fan-" + name], f = fans[name];
+      p.g.classList.toggle("dim", !f);
+      p.g.classList.toggle("spinning", !!(f && f.rpm > 0));
+      if (f && f.rpm > 0) {
+        const spin = Math.max(0.2, Math.min(4, 480 / f.rpm));  // stylized speed
+        if (p.refs.spin == null || Math.abs(spin - p.refs.spin) / p.refs.spin > 0.15) {
+          p.g.style.setProperty("--spin", spin.toFixed(2) + "s");
+          p.refs.spin = spin;
+        }
+      }
+      p.summary = f ? `${Math.round(f.rpm)} RPM · ${f.health || "?"}` : "No tachometer reading";
+    });
+    const pch = temps["PCH Temp"];
+    parts.pch.refs.val.textContent = pch ? XB.temp(pch.c) : "";
+    parts.pch.refs.heat.setAttribute("fill", pch ? heatColor(pch.c, pch.warn) : "transparent");
+    parts.pch.summary = pch ? XB.temp(pch.c) : "no reading";
+    const bmc = s.bmc || {};
+    parts.bmc.refs.val.textContent = bmc.firmware ? `fw ${bmc.firmware}` : "";
+    parts.bmc.summary = bmc.reachable ? `Reachable · fw ${bmc.firmware || "?"}` : "Unreachable";
+    parts.lan1.refs.led.setAttribute("fill", bmc.reachable ? "var(--good)" : "var(--critical)");
+    parts.lan1.summary = bmc.reachable ? "Link up to the Jetson" : "No BMC response";
+    const lan2 = host && (host.net || []).find(n => /^eno2|^enp|^eth/.test(n.iface));
+    parts.lan2.refs.led.setAttribute("fill", host ? "var(--good)" : "var(--text-muted)");
+    parts.lan2.summary = lan2 ? `↓ ${XB.rate(lan2.rx_bps)} ↑ ${XB.rate(lan2.tx_bps)}` : (host ? "Up" : "Host agent offline");
+    parts.vga.summary = "Mirrored by the BMC remote console";
+    parts.usb.summary = "—";
+    const m2 = temps["M2NVMeSSD Temp"];
+    parts.m2.refs.val.textContent = m2 ? `M.2 · ${XB.temp(m2.c)}` : "M.2 · empty";
+    parts.m2.summary = m2 ? XB.temp(m2.c) : "Empty (Optane M10 planned)";
+    const nvme = host ? (host.disks || []).filter(d => d.name.startsWith("nvme")) : [];
+    parts.nvme.summary = nvme.length ? nvme.map(d => `${d.name} ${XB.rate(d.read_bps + d.write_bps)}`).join(" · ") : CONFIG.nvme;
+    for (let i = 1; i <= 6; i++) parts[`slot-${i}`].summary = CONFIG.gpu && CONFIG.gpu.slot === i ? CONFIG.gpu.name : "Empty";
+  }
+
+  function select(id) {
+    if (selected && parts[selected]) parts[selected].g.classList.remove("selected");
+    selected = selected === id ? null : id;
+    if (selected) parts[selected].g.classList.add("selected");
+    onSelect(selected);
+  }
+
+  XB.board = {
+    CONFIG,
+    init(container, cb) { onSelect = cb; build(container); },
+    update,
+    select,
+    meta: (id) => parts[id] && { title: parts[id].title, kind: parts[id].kind, refs: parts[id].refs, summary: parts[id].summary },
+    get selected() { return selected; },
+  };
+})(window.XB);

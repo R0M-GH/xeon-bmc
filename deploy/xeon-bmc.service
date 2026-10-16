@@ -10,7 +10,7 @@ Type=simple
 EnvironmentFile=/etc/xeon-bmc/config
 # The password file is root-only; systemd hands the service a private copy.
 LoadCredential=bmc-password:/etc/xeon-bmc/bmc-password
-ExecStart=/usr/bin/python3 /opt/xeon-bmc/xeon_bmc.py --host ${BMC_HOST} --user ${BMC_USER} --port ${PORT} --allow-host ${ALLOW_HOST}
+ExecStart=/usr/bin/python3 /opt/xeon-bmc/xeon_bmc.py --host ${BMC_HOST} --user ${BMC_USER} --port ${PORT} --allow-host ${ALLOW_HOST} --agent-url ${AGENT_URL} $EXTRA_ARGS
 Environment=PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 Restart=on-failure
 RestartSec=10

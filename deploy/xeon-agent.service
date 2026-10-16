@@ -1,0 +1,50 @@
+# Xeon host agent (read-only task manager) as a hardened system service.
+# Installed on the xeon by install-xeon-agent.sh. Listens on 127.0.0.1:8766 only;
+# `tailscale serve` puts it on the tailnet over HTTPS (never Funnel).
+[Unit]
+Description=Xeon host agent (read-only /proc and /sys metrics, 127.0.0.1:8766)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/xeon-agent/config
+ExecStart=/usr/bin/python3 /opt/xeon-bmc/xeon_agent.py --allow-host ${ALLOW_HOST}
+Environment=PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+Restart=on-failure
+RestartSec=10
+
+# Sandboxing: throwaway user, read-only system, no extra privileges.
+# It only reads world-readable /proc and /sys. ProtectProc and ProcSubset are left
+# at their defaults on purpose: the process list needs other users' /proc/[pid]/stat.
+DynamicUser=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+# read-only (not yes) so statvfs still reports sizes for filesystems under /home
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+# Only loopback traffic (tailscale serve proxies from 127.0.0.1).
+IPAddressDeny=any
+IPAddressAllow=localhost
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

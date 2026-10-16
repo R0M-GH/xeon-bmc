@@ -39,9 +39,10 @@ class Ipmi:
                  ipmitool="ipmitool", timeout=IPMI_TIMEOUT):
         self.host = host
         self.timeout = timeout
-        self.base = [ipmitool, "-I", "lanplus", "-H", host, "-U", user,
-                     "-L", "USER", "-N", "3", "-R", "2"]
-        self.env = dict(os.environ)
+        self.base = [ipmitool, "-I", "lanplus", "-H", host, "-U", user, "-N", "3", "-R", "2"]
+        # TZ=UTC: ipmitool versions differ on whether SEL times print in local
+        # time or UTC; force UTC and let the browser convert.
+        self.env = dict(os.environ, TZ="UTC")
         if password_file:
             self.base += ["-f", password_file]
         else:
@@ -49,16 +50,17 @@ class Ipmi:
             self.env["IPMI_PASSWORD"] = password or ""
         self.sdr_cache = None
 
-    def command(self, *args):
-        cmd = list(self.base)
+    def command(self, *args, privilege="USER"):
+        """Polling asks for User privilege only; machine controls ask for Operator."""
+        cmd = self.base + ["-L", privilege]
         if self.sdr_cache:
             cmd += ["-S", self.sdr_cache]
         return cmd + list(args)
 
-    def run(self, *args):
+    def run(self, *args, privilege="USER"):
         try:
-            p = subprocess.run(self.command(*args), capture_output=True, text=True,
-                               timeout=self.timeout, env=self.env)
+            p = subprocess.run(self.command(*args, privilege=privilege), capture_output=True,
+                               text=True, timeout=self.timeout, env=self.env)
         except FileNotFoundError:
             raise IpmiError("ipmitool is not installed (sudo apt install ipmitool)") from None
         except subprocess.TimeoutExpired:
@@ -144,13 +146,14 @@ def parse_kv(text):
 
 
 def sel_time(date, time_str):
-    """'10/15/2026', '01:15:12 PM EDT' -> '2026-10-15T13:15:12' (raw text on failure)"""
+    """'10/15/2026', '01:15:12 PM UTC' -> '2026-10-15T13:15:12Z' (raw text on failure).
+    ipmitool runs with TZ=UTC, so the printed time is UTC."""
     t = " ".join(time_str.split()[:2])
     try:
-        return datetime.strptime(f"{date} {t}", "%m/%d/%Y %I:%M:%S %p").isoformat()
+        return datetime.strptime(f"{date} {t}", "%m/%d/%Y %I:%M:%S %p").isoformat() + "Z"
     except ValueError:
         try:
-            return datetime.strptime(f"{date} {time_str.split()[0]}", "%m/%d/%Y %H:%M:%S").isoformat()
+            return datetime.strptime(f"{date} {time_str.split()[0]}", "%m/%d/%Y %H:%M:%S").isoformat() + "Z"
         except (ValueError, IndexError):
             return f"{date} {time_str}".strip()
 
@@ -346,3 +349,43 @@ def run_check(ipmi):
     print(f"temps: {len(temps)}  fans: {len(fans)}  DIMM sensors with readings: {len(dimm)}")
     print(f"power: {parse_kv(outputs.get('chassis status')).get('System Power')}")
     return 0
+
+
+# --------------------------------------------------------------------------
+# Machine controls (only with --enable-controls; the BMC account needs
+# Operator privilege). Each is one fixed ipmitool command: no user input
+# ever reaches the command line.
+# --------------------------------------------------------------------------
+CONTROL_ACTIONS = {
+    "power_on": ("Power on", ("chassis", "power", "on")),
+    "soft_off": ("Shut down (ACPI, like pressing the power button)", ("chassis", "power", "soft")),
+    "reset": ("Hard reset", ("chassis", "power", "reset")),
+    "power_cycle": ("Power cycle", ("chassis", "power", "cycle")),
+    "power_off": ("Force power off", ("chassis", "power", "off")),
+    "identify": ("Blink the identify LED for 30 s", ("chassis", "identify", "30")),
+    "fan_standard": ("Fan mode: Standard", ("raw", "0x30", "0x45", "0x01", "0x00")),
+    "fan_optimal": ("Fan mode: Optimal", ("raw", "0x30", "0x45", "0x01", "0x02")),
+    "fan_heavyio": ("Fan mode: Heavy IO", ("raw", "0x30", "0x45", "0x01", "0x04")),
+    "fan_full": ("Fan mode: Full speed", ("raw", "0x30", "0x45", "0x01", "0x01")),
+}
+DESTRUCTIVE_ACTIONS = ("soft_off", "reset", "power_cycle", "power_off")
+
+
+class IpmiControls:
+    def __init__(self, ipmi):
+        self.ipmi = ipmi
+        self.actions = {k: label for k, (label, _) in CONTROL_ACTIONS.items()}
+
+    def run(self, action):
+        label, args = CONTROL_ACTIONS[action]
+        try:
+            out = self.ipmi.run(*args, privilege="OPERATOR")
+            return True, (" ".join(out.split()) or f"{label}: done")[:160]
+        except IpmiError as e:
+            return False, f"{label} failed: {e}"
+
+
+def controls_state(enabled):
+    return {"enabled": enabled,
+            "actions": {k: label for k, (label, _) in CONTROL_ACTIONS.items()},
+            "destructive": list(DESTRUCTIVE_ACTIONS)}

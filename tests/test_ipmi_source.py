@@ -100,13 +100,13 @@ class ParserTests(unittest.TestCase):
     def test_parse_sel_newest_first_with_severity(self):
         ev = ip.parse_sel(SEL, 12)
         self.assertEqual(len(ev), 4)
-        self.assertEqual(ev[0]["time"], "2026-10-16T01:00:00")
+        self.assertEqual(ev[0]["time"], "2026-10-16T01:00:00Z")
         self.assertEqual(ev[0]["severity"], "Warning")
         self.assertEqual(ev[1]["message"], "Unknown #0xff")
         self.assertEqual(ev[1]["severity"], "Info")
         self.assertEqual(ev[2]["severity"], "OK")
         self.assertIn("(cleared)", ev[2]["message"])
-        self.assertEqual(ev[3]["time"], "2026-10-15T13:15:12")
+        self.assertEqual(ev[3]["time"], "2026-10-15T13:15:12Z")
         self.assertEqual(ev[3]["severity"], "Critical")
         self.assertIn("Reading 0 < Threshold 100 RPM", ev[3]["message"])
         self.assertEqual(len(ip.parse_sel(SEL, 2)), 2)
@@ -242,3 +242,36 @@ class LoopTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ControlTests(unittest.TestCase):
+    def test_polling_is_user_controls_are_operator(self):
+        ipmi = ip.Ipmi("bmc", "dashboard", password_file="/pw")
+        poll = ipmi.command("sdr", "elist", "full")
+        self.assertEqual(poll[poll.index("-L") + 1], "USER")
+        ctl = ipmi.command("chassis", "power", "on", privilege="OPERATOR")
+        self.assertEqual(ctl[ctl.index("-L") + 1], "OPERATOR")
+
+    def test_controls_run_fixed_commands_with_operator(self):
+        ipmi = mock.Mock()
+        ipmi.run.return_value = "Chassis Power Control: Up/On\n"
+        ok, msg = ip.IpmiControls(ipmi).run("power_on")
+        self.assertTrue(ok)
+        self.assertIn("Up/On", msg)
+        ipmi.run.assert_called_once_with("chassis", "power", "on", privilege="OPERATOR")
+
+    def test_control_failure_is_reported(self):
+        ipmi = mock.Mock()
+        ipmi.run.side_effect = ip.IpmiError("Insufficient privilege level")
+        ok, msg = ip.IpmiControls(ipmi).run("fan_full")
+        self.assertFalse(ok)
+        self.assertIn("Insufficient privilege", msg)
+
+    def test_controls_state_lists_destructive(self):
+        st = ip.controls_state(True)
+        self.assertTrue(st["enabled"])
+        self.assertIn("reset", st["destructive"])
+        self.assertNotIn("identify", st["destructive"])
+
+    def test_ipmitool_runs_in_utc(self):
+        self.assertEqual(ip.Ipmi("bmc", "u", password="p").env["TZ"], "UTC")

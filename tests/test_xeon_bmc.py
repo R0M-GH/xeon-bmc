@@ -161,7 +161,13 @@ class ServerTests(unittest.TestCase):
         for path in ("/", "/?demo", "/index.html?x=1"):
             status, body = self.get(path)
             self.assertEqual(status, 200, path)
-            self.assertIn(b"<title>Xeon BMC</title>", body)
+            self.assertIn(b'id="board"', body)
+
+    def test_static_allowlist(self):
+        for path in ("/static/app.js", "/static/board.js", "/static/charts.js", "/static/demo.js", "/static/style.css"):
+            self.assertEqual(self.get(path)[0], 200, path)
+        for path in ("/static/../xeon_bmc.py", "/static/nope.js", "/xeon_bmc.py", "/host_info.json"):
+            self.assertEqual(self.get(path)[0], 404, path)
 
     def test_state_json(self):
         status, body = self.get("/api/state")
@@ -221,3 +227,97 @@ class PasswordTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ControlEndpointTests(unittest.TestCase):
+    """POST /api/control: disabled by default, same-origin only, rate limited."""
+
+    def start(self, controller):
+        state = xb.State("demo", "demo")
+        server = ThreadingHTTPServer(("127.0.0.1", 0), xb.make_handler(state, frozenset(xb.LOCAL_HOSTS), controller))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return server.server_address[1]
+
+    def post(self, port, body=b'{"action": "identify"}', origin="same", extra=None):
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        headers = {"Content-Type": "application/json", "X-Xeon-BMC": "1"}
+        if origin == "same":
+            headers["Origin"] = f"http://127.0.0.1:{port}"
+        elif origin:
+            headers["Origin"] = origin
+        headers.update(extra or {})
+        conn.request("POST", "/api/control", body=body, headers=headers)
+        resp = conn.getresponse()
+        data = json.loads(resp.read() or b"{}")
+        conn.close()
+        return resp.status, data
+
+    def test_disabled_by_default(self):
+        status, data = self.post(self.start(None))
+        self.assertEqual(status, 403)
+        self.assertIn("disabled", data["message"])
+
+    def test_runs_allowed_action_once_then_cools_down(self):
+        ctl = mock.Mock(actions={"identify": "Blink"})
+        ctl.run.return_value = (True, "done")
+        port = self.start(ctl)
+        self.assertEqual(self.post(port), (200, {"ok": True, "message": "done"}))
+        status, data = self.post(port)
+        self.assertEqual(status, 429)
+        ctl.run.assert_called_once_with("identify")
+
+    def test_rejects_cross_origin_missing_header_and_unknown_action(self):
+        ctl = mock.Mock(actions={"identify": "Blink"})
+        port = self.start(ctl)
+        self.assertEqual(self.post(port, origin="https://evil.example")[0], 403)
+        self.assertEqual(self.post(port, origin=None)[0], 403)
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request("POST", "/api/control", body=b'{"action":"identify"}',
+                     headers={"Content-Type": "application/json", "Origin": f"http://127.0.0.1:{port}"})
+        self.assertEqual(conn.getresponse().status, 403)  # no X-Xeon-BMC header
+        conn.close()
+        self.assertEqual(self.post(port, body=b'{"action": "rm -rf"}')[0], 400)
+        self.assertEqual(self.post(port, body=b"not json")[0], 400)
+        ctl.run.assert_not_called()
+
+    def test_security_headers_on_page(self):
+        port = self.start(None)
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request("GET", "/")
+        resp = conn.getresponse()
+        resp.read()
+        self.assertIn("script-src 'self'", resp.getheader("Content-Security-Policy"))
+        self.assertEqual(resp.getheader("X-Frame-Options"), "DENY")
+        conn.close()
+
+    def test_same_origin_helper(self):
+        from web import same_origin
+        self.assertTrue(same_origin("https://Rom-Jetson.ts.net:8443", "rom-jetson.ts.net:8443"))
+        self.assertFalse(same_origin("https://rom-jetson.ts.net:8443", "rom-jetson.ts.net:9999"))
+        self.assertFalse(same_origin("null", "localhost"))
+        self.assertFalse(same_origin("file://x", "localhost"))
+
+
+class StateAndAgentTests(unittest.TestCase):
+    def test_set_replaces_instead_of_merging(self):
+        s = xb.State("live", "h")
+        s.set("host", {"a": 1, "b": 2})
+        s.set("host", {"a": 3})
+        self.assertEqual(s.snapshot()["host"], {"a": 3})
+
+    def test_agent_loop_sets_host_or_error(self):
+        import agent_client
+        s = xb.State("live", "h")
+        stop = threading.Event()
+        stop.wait = lambda t: stop.set()
+        with mock.patch.object(agent_client, "fetch", return_value={"hostname": "xeon"}):
+            agent_client.agent_loop(s, "https://x/api/host", 2, stop)
+        self.assertEqual(s.snapshot()["host"], {"hostname": "xeon"})
+        stop.clear()
+        with mock.patch.object(agent_client, "fetch", side_effect=OSError("down")):
+            agent_client.agent_loop(s, "https://x/api/host", 2, stop)
+        snap = s.snapshot()
+        self.assertIsNone(snap["host"])
+        self.assertIn("down", snap["host_error"])

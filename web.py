@@ -1,0 +1,149 @@
+"""Local web server for Xeon BMC (127.0.0.1 only).
+
+GET  /, /static/*   the UI (fixed allowlist, no filesystem paths from requests)
+GET  /api/state     the state snapshot
+POST /api/control   machine controls, only when started with --enable-controls
+"""
+
+import json
+import os
+import threading
+import time
+from http.server import BaseHTTPRequestHandler
+from urllib.parse import urlsplit
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+# Host headers always accepted. Anything else (DNS rebinding) gets a 403.
+LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
+CONTROL_COOLDOWN_SECONDS = 5  # at most one machine action this often
+MAX_BODY_BYTES = 1024
+
+STATIC_FILES = {
+    "/": ("index.html", "text/html; charset=utf-8"),
+    "/index.html": ("index.html", "text/html; charset=utf-8"),
+    "/static/style.css": ("static/style.css", "text/css; charset=utf-8"),
+    "/static/app.js": ("static/app.js", "text/javascript; charset=utf-8"),
+    "/static/board.js": ("static/board.js", "text/javascript; charset=utf-8"),
+    "/static/charts.js": ("static/charts.js", "text/javascript; charset=utf-8"),
+    "/static/demo.js": ("static/demo.js", "text/javascript; charset=utf-8"),
+}
+SECURITY_HEADERS = {
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+    "Content-Security-Policy": ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+                                "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; "
+                                "base-uri 'none'; form-action 'none'"),
+}
+
+
+def split_host(host_header):
+    """'Name:8443' -> ('name', '8443'); None if malformed."""
+    if not host_header:
+        return None
+    h = host_header.strip().lower()
+    port = ""
+    if h.startswith("["):  # "[::1]:8765"
+        h, _, rest = h[1:].partition("]")
+        if rest and not rest.startswith(":"):
+            return None
+        port = rest[1:]
+    elif h.count(":") == 1:  # "name:8765"
+        h, port = h.split(":", 1)
+    if port and not port.isdigit():
+        return None
+    return h.rstrip("."), port
+
+
+def host_allowed(host_header, allowed):
+    """Accept only local or explicitly allowed Host names. Binding to
+    127.0.0.1 alone does not stop DNS rebinding from a malicious web page."""
+    parts = split_host(host_header)
+    return bool(parts) and parts[0] in allowed
+
+
+def same_origin(origin, host_header):
+    """True when the browser's Origin header names the same host:port we were asked for."""
+    if not origin or origin == "null":
+        return False
+    o = urlsplit(origin)
+    return o.scheme in ("http", "https") and split_host(o.netloc) == split_host(host_header)
+
+
+def make_handler(state, allowed_hosts=frozenset(LOCAL_HOSTS), controller=None):
+    cooldown = {"last": 0.0}
+    lock = threading.Lock()
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def _send(self, code, body, ctype):
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            for k, v in SECURITY_HEADERS.items():
+                self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _json(self, code, obj):
+            self._send(code, json.dumps(obj).encode(), "application/json")
+
+        def do_GET(self):
+            if not host_allowed(self.headers.get("Host"), allowed_hosts):
+                self._send(403, b"forbidden host (see --allow-host)", "text/plain")
+                return
+            path = urlsplit(self.path).path  # ignore ?demo and other queries
+            if path == "/api/state":
+                self._json(200, state.snapshot())
+            elif path in STATIC_FILES:
+                name, ctype = STATIC_FILES[path]
+                try:
+                    with open(os.path.join(HERE, name), "rb") as f:
+                        self._send(200, f.read(), ctype)
+                except FileNotFoundError:
+                    self._send(404, b"not found", "text/plain")
+            else:
+                self._send(404, b"not found", "text/plain")
+
+        def do_POST(self):
+            headers = self.headers
+            if not host_allowed(headers.get("Host"), allowed_hosts):
+                self._send(403, b"forbidden host (see --allow-host)", "text/plain")
+                return
+            if urlsplit(self.path).path != "/api/control":
+                self._send(404, b"not found", "text/plain")
+                return
+            if controller is None:
+                self._json(403, {"ok": False, "message": "Controls are disabled (start with --enable-controls)"})
+                return
+            # A custom header forces a CORS preflight that we never answer, and
+            # Origin must match Host: other web pages can't trigger actions.
+            if headers.get("X-Xeon-BMC") != "1" or not same_origin(headers.get("Origin"), headers.get("Host")):
+                self._json(403, {"ok": False, "message": "Cross-origin request refused"})
+                return
+            length = int(headers.get("Content-Length") or 0)
+            if not headers.get("Content-Type", "").startswith("application/json") or not 0 < length <= MAX_BODY_BYTES:
+                self._json(400, {"ok": False, "message": "Expected a small JSON body"})
+                return
+            try:
+                action = json.loads(self.rfile.read(length)).get("action")
+            except (ValueError, AttributeError):
+                action = None
+            if action not in controller.actions:
+                self._json(400, {"ok": False, "message": "Unknown action"})
+                return
+            with lock:
+                wait = cooldown["last"] + CONTROL_COOLDOWN_SECONDS - time.time()
+                if wait > 0:
+                    self._json(429, {"ok": False, "message": f"Wait {int(wait) + 1} s between actions"})
+                    return
+                cooldown["last"] = time.time()
+            who = headers.get("Tailscale-User-Login") or self.client_address[0]
+            print(f"control: {action} requested by {who}", flush=True)
+            ok, message = controller.run(action)
+            print(f"control: {action} -> {'ok' if ok else 'failed'}: {message}", flush=True)
+            self._json(200 if ok else 502, {"ok": ok, "message": message})
+
+    return Handler

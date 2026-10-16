@@ -1,18 +1,25 @@
 # Xeon BMC
 
-A live, read-only dashboard for a Supermicro server's BMC, built for my dual-Xeon
+A live dashboard (read-only unless you enable controls) for a Supermicro server's BMC, built for my dual-Xeon
 workstation (Supermicro X11DAi-N, 2× Xeon Gold 6252, Intel Optane persistent memory).
 
 ![Xeon BMC dashboard](docs/screenshot.png)
 
-It reads the BMC over **IPMI** (via `ipmitool`, with a read-only account) and shows:
+It reads the BMC over **IPMI** (via `ipmitool`) and the host through a small read-only
+agent, and shows:
 
+- An **interactive board diagram**: sockets with temperature and load rings, every DIMM
+  slot, fans, VRMs, chipset, BMC and ports. Click any part for details.
 - Power state, health, board and BIOS version
 - Live **POST code** with a rough boot-stage hint (Redfish source only, see Known limits)
 - Both CPUs: model, cores, temperature
 - A 16-slot **memory map**: DRAM, Optane PMem, empty, or faulted slots, with per-DIMM temperature
 - CPU temperature history (last 10 minutes), fan speeds, other sensors
-- The BMC event log
+- The BMC event log, filterable by severity
+- **Utilization** from the host agent: per-thread CPU heatmap, DRAM vs Optane per NUMA node,
+  disks, filesystems, network, top processes
+- **Settings**: theme, units, refresh rate, panels, links to T3 Code / Cockpit / the BMC
+  console, and optional **machine controls** (power, reset, fan mode) behind confirmations
 
 **Demo:** open `index.html?demo` (or any copy of the page with no helper behind it) and
 it simulates a full boot in your browser.
@@ -106,9 +113,62 @@ Troubleshoot the account without printing the password:
 Demo mode works out of the box: run it in WSL and open <http://127.0.0.1:8765> in your
 Windows browser.
 
+## Host agent (task manager)
+
+`agent/xeon_agent.py` runs on the xeon itself and reports what the OS sees, which the
+BMC cannot: CPU use per logical CPU and per socket, clock speed, load, memory and swap,
+NUMA nodes (DRAM nodes with CPUs, and Optane PMem nodes without CPUs when the PMem is
+onlined as system RAM), disk and network throughput, filesystem usage, and the top 12
+processes by CPU. It is a single Python file (standard library only) that reads
+`/proc` and `/sys` every 2 seconds and serves the latest snapshot as JSON:
+
+```bash
+python3 agent/xeon_agent.py            # then: curl http://127.0.0.1:8766/api/host
+```
+
+| Option | Meaning |
+|---|---|
+| `--port` | Local port (default 8766) |
+| `--interval` | Sample interval in seconds (default 2) |
+| `--allow-host` | Extra Host name to accept, e.g. the Tailscale name (repeatable) |
+
+Install on the xeon (copy the repo there first):
+
+```bash
+cd ~/xeon-bmc && sudo ./deploy/install-xeon-agent.sh
+```
+
+It copies the agent to `/opt/xeon-bmc`, writes `/etc/xeon-agent/config` with the
+xeon's Tailscale name, starts the sandboxed `xeon-agent` service (systemd
+`DynamicUser`, loopback traffic only), and publishes it with
+`tailscale serve --https=8766`, so the dashboard reaches it at
+`https://<xeon>.<tailnet>.ts.net:8766/api/host`. Logs: `journalctl -u xeon-agent -f`.
+
+- **Read-only.** It only reads `/proc` and `/sys`. It cannot kill, renice or change
+  anything, and it has no other endpoints.
+- **Tailnet only.** It listens on `127.0.0.1`, answers only `localhost` or names given
+  with `--allow-host`, and is published with `tailscale serve` (never Funnel).
+- Process names and owners are visible to anyone on the tailnet who can reach
+  the URL, so keep the tailnet ACLs tight.
+
+## Machine controls
+
+Off unless the dashboard runs with `--enable-controls` (the Jetson installer turns it on;
+`ENABLE_CONTROLS=0` turns it off). The BMC account needs Operator privilege for them:
+
+```bash
+sudo ipmitool user priv 3 3 1
+sudo ipmitool channel setaccess 1 3 callin=on ipmi=on link=on privilege=3
+```
+
+Polling still asks the BMC for User privilege only; Operator is requested just for an action
+you confirmed. Destructive actions (shutdown, reset, power cycle, force off) make you type
+`xeon`. Every action is logged with the Tailscale user who clicked it
+(`journalctl -u xeon-bmc`). Fan-mode changes override the tuned Standard setting.
+
 ## Safety
 
-- **Read-only.** It never powers the machine on or off, changes settings, or clears logs.
+- **Read-only by default.** Polling only reads. Power, reset and fan-mode controls exist only with `--enable-controls`, each behind a confirmation. It never changes BMC settings or clears logs.
 - **Local only.** The helper listens on `127.0.0.1` and only answers requests for
   `localhost`, `127.0.0.1` or names passed with `--allow-host` (blocks DNS rebinding).
   Never put a BMC on the public internet. For remote access, use Tailscale.
