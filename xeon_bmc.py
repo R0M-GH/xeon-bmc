@@ -171,6 +171,7 @@ class Redfish:
         self.token = None
         self.session_uri = None
         self.last_login = 0.0
+        self.login_error = None
         if ca_cert:
             self.ctx = ssl.create_default_context(cafile=ca_cert)
         else:
@@ -211,11 +212,13 @@ class Redfish:
             self.token = resp.headers.get("X-Auth-Token")
             self.session_uri = resp.headers.get("Location")
             resp.read()
+            self.login_error = None
         except urllib.error.HTTPError as e:
             if e.code in (401, 403):
                 raise PermissionError("BMC rejected the username or password") from None
             # Some firmware disables sessions: fall back to basic auth.
             self.token = None
+            self.login_error = f"HTTP {e.code}"
 
     def logout(self):
         if self.token and self.session_uri:
@@ -627,11 +630,59 @@ def make_handler(state, allowed_hosts=frozenset(LOCAL_HOSTS)):
     return Handler
 
 
-def read_password(user, host):
-    """Password from a systemd credential, BMC_PASSWORD, or a prompt. Never saved."""
+CHECK_PATHS = [
+    "/redfish/v1/Systems/1",
+    "/redfish/v1/Systems/1/Processors",
+    "/redfish/v1/Systems/1/Memory",
+    "/redfish/v1/Chassis/1/Thermal",
+    "/redfish/v1/Chassis/1/Power",
+    "/redfish/v1/Managers/1",
+    "/redfish/v1/Managers/1/LogServices/Log1/Entries",
+    "/redfish/v1/Managers/1/Snooping",
+]
+
+
+def redfish_error(e):
+    """Short message from a Redfish error body. Never includes credentials."""
+    try:
+        err = json.loads(e.read().decode("utf-8", "replace")).get("error", {})
+        info = err.get("@Message.ExtendedInfo") or [{}]
+        return (info[0].get("Message") or err.get("message") or "")[:100]
+    except Exception:
+        return ""
+
+
+def run_check(rf, user):
+    """Print the HTTP status of every endpoint the dashboard uses, then exit."""
+    try:
+        rf.login()
+    except PermissionError as e:
+        print(f"login: {e}")
+        return 1
+    print("login: " + ("session OK" if rf.token else f"no session ({rf.login_error}), using basic auth"))
+    accounts, err = rf.members("/redfish/v1/AccountService/Accounts")
+    role = next((a.get("RoleId") for a in accounts if a.get("UserName") == user), None)
+    print(f"account role: {role or 'unknown (' + str(err or 'not visible') + ')'}")
+    for path in CHECK_PATHS:
+        try:
+            with rf._request("GET", path) as r:
+                print(f"{r.status}  {path}")
+        except urllib.error.HTTPError as e:
+            print(f"{e.code}  {path}  {redfish_error(e)}")
+        except Exception as e:
+            print(f"ERR  {path}  {type(e).__name__}")
+    rf.logout()
+    return 0
+
+
+def read_password(user, host, password_file=None):
+    """Password from --password-file, a systemd credential, BMC_PASSWORD, or a
+    prompt. Never saved."""
     cred_dir = os.environ.get("CREDENTIALS_DIRECTORY")
+    paths = [password_file] if password_file else []
     if cred_dir:
-        path = os.path.join(cred_dir, CREDENTIAL_NAME)
+        paths.append(os.path.join(cred_dir, CREDENTIAL_NAME))
+    for path in paths:
         if os.path.exists(path):
             with open(path, encoding="utf-8") as f:
                 pw = f.read().rstrip("\r\n")
@@ -654,6 +705,10 @@ def main():
     ap.add_argument("--ca-cert")
     ap.add_argument("--allow-host", action="append", default=[], metavar="NAME",
                     help="extra Host name to accept, e.g. the Tailscale serve name (repeatable)")
+    ap.add_argument("--password-file", metavar="PATH",
+                    help="read the BMC password from this file (e.g. /etc/xeon-bmc/bmc-password)")
+    ap.add_argument("--check", action="store_true",
+                    help="log in, print the status of each Redfish endpoint used, and exit")
     ap.add_argument("--demo", action="store_true")
     args = ap.parse_args()
     allowed_hosts = frozenset(LOCAL_HOSTS | {h.strip().lower().rstrip(".")
@@ -661,6 +716,9 @@ def main():
 
     if not args.demo and not args.host:
         ap.error("--host is required (or use --demo)")
+    if args.check:
+        pw = read_password(args.user, args.host, args.password_file)
+        sys.exit(run_check(Redfish(args.host, args.user, pw, ca_cert=args.ca_cert), args.user))
 
     state = State("demo" if args.demo else "live", "demo" if args.demo else args.host)
     stop = threading.Event()
@@ -669,7 +727,7 @@ def main():
     if args.demo:
         worker = threading.Thread(target=demo_loop, args=(state, args.interval, stop), daemon=True)
     else:
-        pw = read_password(args.user, args.host)
+        pw = read_password(args.user, args.host, args.password_file)
         rf = Redfish(args.host, args.user, pw, ca_cert=args.ca_cert)
         if not args.ca_cert:
             print("Note: skipping TLS certificate checks for the BMC (self-signed). LAN/VPN only.")

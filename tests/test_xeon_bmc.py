@@ -188,6 +188,15 @@ class PasswordTests(unittest.TestCase):
             with mock.patch.dict(os.environ, env, clear=False):
                 self.assertEqual(xb.read_password("u", "h"), "from-cred")
 
+    def test_password_file_option(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "pw")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(" spaced pw \n")
+            with mock.patch.dict(os.environ, {"BMC_PASSWORD": "from-env"}, clear=False):
+                self.assertEqual(xb.read_password("u", "h", path), " spaced pw ")
+
     def test_empty_credential_falls_back_to_env(self):
         import tempfile
         with tempfile.TemporaryDirectory() as d:
