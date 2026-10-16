@@ -79,6 +79,14 @@ class RedfishMembersTests(unittest.TestCase):
         self.assertEqual([i["Message"] for i in items], ["a", "b"])
         rf.try_get.assert_called_once_with("/coll")
 
+    def test_link_with_only_odata_keys_is_fetched(self):
+        rf = self.make_client({
+            "/coll": {"Members": [{"@odata.id": "/coll/1", "@odata.type": "#LogEntry"}]},
+            "/coll/1": {"Message": "fetched"},
+        })
+        items, _ = rf.members("/coll")
+        self.assertEqual(items, [{"Message": "fetched"}])
+
     def test_limit_fetches_only_newest_links(self):
         responses = {"/coll": {"Members": [{"@odata.id": f"/coll/{i}"} for i in range(100)]}}
         responses.update({f"/coll/{i}": {"Id": str(i)} for i in range(100)})
@@ -97,6 +105,21 @@ class RedfishMembersTests(unittest.TestCase):
         self.assertFalse(rf.login_due())
 
 
+class LiveLoopTests(unittest.TestCase):
+    def test_wrong_password_backs_off(self):
+        rf = mock.Mock(token=None)
+        rf.login_due.return_value = False
+        rf.try_get.return_value = (None, "HTTP 401")
+        rf.members.return_value = ([], "HTTP 401")
+        state = xb.State("live", "bmc")
+        stop = threading.Event()
+        waits = []
+        stop.wait = lambda t: (waits.append(t), stop.set())
+        xb.live_loop(state, rf, 3, stop)
+        self.assertEqual(waits[0], xb.LOGIN_RETRY_SECONDS)
+        self.assertIn("rejected", state.snapshot()["bmc"]["error"])
+
+
 class HostCheckTests(unittest.TestCase):
     allowed = frozenset(xb.LOCAL_HOSTS | {"rom-jetson.tail1d863d.ts.net"})
 
@@ -106,7 +129,8 @@ class HostCheckTests(unittest.TestCase):
             self.assertTrue(xb.host_allowed(h, self.allowed), h)
 
     def test_rejects_other_names(self):
-        for h in (None, "", "evil.example", "evil.example:8765", "127.0.0.1.evil.example"):
+        for h in (None, "", "evil.example", "evil.example:8765", "127.0.0.1.evil.example",
+                  "127.0.0.1:evil", "[::1]evil", "[::1]:x", ":8765"):
             self.assertFalse(xb.host_allowed(h, self.allowed), h)
 
 
@@ -163,6 +187,14 @@ class PasswordTests(unittest.TestCase):
             env = {"CREDENTIALS_DIRECTORY": d, "BMC_PASSWORD": "from-env"}
             with mock.patch.dict(os.environ, env, clear=False):
                 self.assertEqual(xb.read_password("u", "h"), "from-cred")
+
+    def test_empty_credential_falls_back_to_env(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            open(os.path.join(d, xb.CREDENTIAL_NAME), "w", encoding="utf-8").close()
+            env = {"CREDENTIALS_DIRECTORY": d, "BMC_PASSWORD": "from-env"}
+            with mock.patch.dict(os.environ, env, clear=False):
+                self.assertEqual(xb.read_password("u", "h"), "from-env")
 
     def test_env_used_without_credential(self):
         with mock.patch.dict(os.environ, {"BMC_PASSWORD": "from-env"}, clear=False):

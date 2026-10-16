@@ -450,7 +450,7 @@ function render(s) {
     ? document.activeElement.getAttribute("data-fkey") : null;
   renderAll(s);
   if (focusKey) {
-    const n = document.querySelector(`[data-fkey="${focusKey}"]`);
+    const n = document.querySelector(`[data-fkey="${CSS.escape(focusKey)}"]`);
     if (n && n !== document.activeElement) n.focus({ preventScroll: true });
   }
 }

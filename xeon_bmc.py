@@ -257,7 +257,7 @@ class Redfish:
             refs = refs[-limit:]
         out = []
         for m in refs:
-            if len(m) > 1:  # inline object, not just {"@odata.id": ...}
+            if any(not k.startswith("@odata") for k in m):  # inline object, not just a link
                 out.append(m)
                 continue
             uri = m.get("@odata.id")
@@ -464,7 +464,8 @@ def live_loop(state, rf, interval, stop):
             power = norm_power(pw)
             code = fmt_code(norm_snooping(sn))
             c1, c2 = cpu_temps(temps)
-            if err == "HTTP 401":
+            auth_failed = err == "HTTP 401"
+            if auth_failed:
                 err = "BMC rejected the username or password (HTTP 401)"
             state.update(
                 bmc={"reachable": sysj is not None, "error": err},
@@ -472,9 +473,11 @@ def live_loop(state, rf, interval, stop):
                 post={"code": code, "stage": post_stage(code), "available": sn is not None},
             )
             state.push_history(c1, c2, power["watts"])
+            if auth_failed:  # don't hammer the BMC with bad logins (lockout, audit log)
+                stop.wait(LOGIN_RETRY_SECONDS)
         except PermissionError as e:
             state.update(bmc={"reachable": False, "error": str(e)})
-            stop.wait(30)
+            stop.wait(LOGIN_RETRY_SECONDS)
         except Exception as e:
             state.update(bmc={"reachable": False, "error": type(e).__name__ + ": " + str(e)[:120]})
         tick += 1
@@ -580,10 +583,16 @@ def host_allowed(host_header, allowed):
     if not host_header:
         return False
     h = host_header.strip().lower()
+    port = ""
     if h.startswith("["):  # "[::1]:8765"
-        h = h[1:].split("]", 1)[0]
+        h, _, rest = h[1:].partition("]")
+        if rest and not rest.startswith(":"):
+            return False
+        port = rest[1:]
     elif h.count(":") == 1:  # "name:8765"
-        h = h.split(":", 1)[0]
+        h, port = h.split(":", 1)
+    if port and not port.isdigit():
+        return False
     return h.rstrip(".") in allowed
 
 
@@ -625,7 +634,9 @@ def read_password(user, host):
         path = os.path.join(cred_dir, CREDENTIAL_NAME)
         if os.path.exists(path):
             with open(path, encoding="utf-8") as f:
-                return f.read().rstrip("\r\n")
+                pw = f.read().rstrip("\r\n")
+            if pw:
+                return pw
     pw = os.environ.get("BMC_PASSWORD")
     if pw:
         return pw

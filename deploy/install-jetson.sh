@@ -25,7 +25,7 @@ if [ "$(id -u)" -ne 0 ]; then
 fi
 
 TS_NAME="$(tailscale status --self --json | python3 -c \
-  'import sys, json; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))')"
+  'import sys, json; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))')" || true
 if [ -z "$TS_NAME" ]; then
   echo "Could not read this machine's Tailscale name. Is Tailscale up?" >&2
   exit 1
@@ -46,7 +46,7 @@ EOF
 chmod 600 "$CONF_DIR/config"
 
 if [ ! -s "$CONF_DIR/bmc-password" ] || [ "${RESET_PASSWORD:-0}" = "1" ]; then
-  read -r -s -p "Password for BMC user '$BMC_USER' (input hidden): " pw
+  IFS= read -r -s -p "Password for BMC user '$BMC_USER' (input hidden): " pw
   echo
   if [ -z "$pw" ]; then
     echo "Empty password, aborting." >&2
