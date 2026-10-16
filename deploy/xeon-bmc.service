@@ -1,7 +1,7 @@
 # Xeon BMC dashboard as a hardened system service (installed by install-jetson.sh).
 # Listens on 127.0.0.1 only; `tailscale serve` puts it on the tailnet over HTTPS.
 [Unit]
-Description=Xeon BMC dashboard (read-only Redfish, 127.0.0.1)
+Description=Xeon BMC dashboard (read-only IPMI, 127.0.0.1)
 Wants=network-online.target
 After=network-online.target
 
