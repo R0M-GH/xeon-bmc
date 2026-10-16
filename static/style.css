@@ -292,3 +292,36 @@ dialog::backdrop { background: rgba(0, 0, 0, .45); backdrop-filter: blur(2px); }
   border-radius: 10px; padding: 10px 14px; box-shadow: 0 16px 40px -12px rgba(0, 0, 0, .5); font-size: 13px;
 }
 .toast.err { border-left-color: var(--critical); }
+
+/* ---------- tabs ---------- */
+.tabs {
+  display: flex; gap: 2px; margin: -4px 0 16px; border-bottom: 1px solid var(--border);
+  position: sticky; top: 0; z-index: 10; padding-top: 6px;
+  background: color-mix(in srgb, var(--page) 88%, transparent); backdrop-filter: blur(6px);
+}
+.tabs button {
+  border: 0; background: transparent; color: var(--text-muted); cursor: pointer;
+  font: 600 13px var(--mono); letter-spacing: .3px; padding: 10px 16px 11px;
+  border-bottom: 2px solid transparent; margin-bottom: -1px; display: inline-flex; gap: 8px; align-items: center;
+}
+.tabs button:hover { color: var(--text-primary); }
+.tabs button[aria-selected="true"] { color: var(--text-primary); border-bottom-color: var(--series-1); }
+.tab-badge {
+  min-width: 18px; height: 18px; border-radius: 9px; padding: 0 5px; font-size: 11px; line-height: 18px;
+  background: var(--warning); color: #0b0b0b; text-align: center;
+}
+.tab-badge.crit { background: var(--critical); color: #fff; }
+.tabpanel[hidden] { display: none; }
+
+/* ---------- vitals strip ---------- */
+.vitals { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+.vital {
+  background: var(--surface-1); border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px;
+  box-shadow: var(--shadow); text-align: left; cursor: pointer; color: inherit; font: inherit; min-width: 0;
+}
+.vital:hover { border-color: var(--border-strong); }
+.vital .lbl { font: 600 10.5px var(--mono); text-transform: uppercase; letter-spacing: 1.1px; color: var(--text-muted);
+  display: flex; align-items: center; gap: 6px; }
+.vital .lbl i { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+.vital .v { font: 650 26px/1.1 var(--mono); letter-spacing: -.5px; margin-top: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vital .s { font-size: 12px; color: var(--text-secondary); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

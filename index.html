@@ -30,7 +30,16 @@
 
 <div class="banner" id="banner" role="alert"></div>
 
-<main class="grid" id="main">
+<nav class="tabs" role="tablist" aria-label="Sections">
+  <button type="button" role="tab" id="tab-btn-board" data-tab="board" aria-controls="tab-board">Board</button>
+  <button type="button" role="tab" id="tab-btn-performance" data-tab="performance" aria-controls="tab-performance">Performance</button>
+  <button type="button" role="tab" id="tab-btn-health" data-tab="health" aria-controls="tab-health">Health <span class="tab-badge hidden" id="health-badge"></span></button>
+  <button type="button" role="tab" id="tab-btn-control" data-tab="control" aria-controls="tab-control">Control</button>
+</nav>
+
+<main id="main">
+  <div class="tabpanel grid" id="tab-board" role="tabpanel" aria-labelledby="tab-btn-board">
+    <div class="vitals span-12" id="vitals"></div>
   <section class="card span-8 board-card" aria-labelledby="h-board">
     <h2 id="h-board">Board <span class="aside muted" id="board-aside"></span></h2>
     <div class="board-wrap" id="board"></div>
@@ -48,8 +57,10 @@
     <h2 id="h-detail">Details <button class="aside filters-btn icon-btn hidden" id="detail-reset" type="button" style="height:24px;font-size:11px">Overview</button></h2>
     <div id="detail-body" aria-live="polite"></div>
   </section>
+  </div>
 
-  <section class="card span-6" data-panel="charts" aria-labelledby="h-temp">
+  <div class="tabpanel grid" id="tab-performance" role="tabpanel" aria-labelledby="tab-btn-performance" hidden>
+  <section class="card span-6" aria-labelledby="h-temp">
     <h2 id="h-temp">CPU temperature <span class="aside muted">last 10 min</span></h2>
     <div class="legend" style="margin:0 0 6px">
       <span><i class="key-line" style="border-color:var(--series-1)"></i>CPU1</span>
@@ -61,7 +72,7 @@
     </div>
   </section>
 
-  <section class="card span-6" data-panel="charts" aria-labelledby="h-load">
+  <section class="card span-6" aria-labelledby="h-load">
     <h2 id="h-load">CPU load <span class="aside muted" id="load-aside">from the host agent</span></h2>
     <div class="legend" style="margin:0 0 6px">
       <span><i class="key-line" style="border-color:var(--series-1)"></i>CPU1</span>
@@ -73,17 +84,19 @@
     </div>
   </section>
 
-  <section class="card span-7" data-panel="util" aria-labelledby="h-util">
+  <section class="card span-7" aria-labelledby="h-util">
     <h2 id="h-util">Utilization <span class="aside muted" id="util-aside"></span></h2>
     <div id="util-body"></div>
   </section>
 
-  <section class="card span-5" data-panel="procs" aria-labelledby="h-procs">
+  <section class="card span-5" aria-labelledby="h-procs">
     <h2 id="h-procs">Top processes <span class="aside muted">by CPU</span></h2>
     <div id="procs-body"></div>
   </section>
+  </div>
 
-  <section class="card span-8" data-panel="events" aria-labelledby="h-events">
+  <div class="tabpanel grid" id="tab-health" role="tabpanel" aria-labelledby="tab-btn-health" hidden>
+  <section class="card span-8" aria-labelledby="h-events">
     <h2 id="h-events">BMC event log
       <span class="filters" role="group" aria-label="Filter events">
         <button type="button" data-filter="all">All</button>
@@ -94,10 +107,23 @@
     <ul class="events" id="events"></ul>
   </section>
 
-  <section class="card span-4" data-panel="sensors" aria-labelledby="h-sensors">
+  <section class="card span-4" aria-labelledby="h-sensors">
     <h2 id="h-sensors">Sensors</h2>
     <table><thead><tr><th>Sensor</th><th class="num">Now</th><th class="num">Warn</th></tr></thead><tbody id="sensors"></tbody></table>
   </section>
+  </div>
+
+  <div class="tabpanel grid" id="tab-control" role="tabpanel" aria-labelledby="tab-btn-control" hidden>
+    <section class="card span-6" aria-labelledby="h-controls">
+      <h2 id="h-controls">Machine controls</h2>
+      <div class="ctl-grid" id="controls"></div>
+      <p class="note" id="controls-note"></p>
+    </section>
+    <section class="card span-6 links" aria-labelledby="h-links">
+      <h2 id="h-links">Remote access</h2>
+      <ul id="links"></ul>
+    </section>
+  </div>
 </main>
 
 <dialog id="settings" aria-labelledby="settings-title">
@@ -112,25 +138,6 @@
         <button type="button" data-value="C">°C</button><button type="button" data-value="F">°F</button></span></div>
       <div class="set-row"><span>Refresh</span><span class="seg" data-pref="refresh">
         <button type="button" data-value="1">1 s</button><button type="button" data-value="2">2 s</button><button type="button" data-value="5">5 s</button></span></div>
-    </section>
-    <section>
-      <h3>Panels</h3>
-      <div class="checks" id="panel-checks">
-        <label><input type="checkbox" data-panel-toggle="charts"> Charts</label>
-        <label><input type="checkbox" data-panel-toggle="util"> Utilization</label>
-        <label><input type="checkbox" data-panel-toggle="procs"> Processes</label>
-        <label><input type="checkbox" data-panel-toggle="events"> Event log</label>
-        <label><input type="checkbox" data-panel-toggle="sensors"> Sensors</label>
-      </div>
-    </section>
-    <section>
-      <h3>Machine controls</h3>
-      <div class="ctl-grid" id="controls"></div>
-      <p class="note" id="controls-note"></p>
-    </section>
-    <section class="links">
-      <h3>Remote access</h3>
-      <ul id="links"></ul>
     </section>
   </div>
 </dialog>

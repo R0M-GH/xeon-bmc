@@ -3,8 +3,9 @@
 (function (XB) {
   const { $, el } = XB;
   const PREFS_KEY = "xeon-bmc-prefs";
-  const DEFAULT_PREFS = Object.freeze({ theme: "system", units: "C", refresh: 1, eventFilter: "all",
-    panels: { charts: true, util: true, procs: true, events: true, sensors: true } });
+  const DEFAULT_PREFS = Object.freeze({ theme: "system", units: "C", refresh: 1, eventFilter: "all", tab: "board" });
+  const TABS = ["board", "performance", "health", "control"];
+  const DAY = 86400;
   const HIST_SECONDS = 600;
 
   let prefs = loadPrefs();
@@ -16,8 +17,9 @@
   function loadPrefs() {
     try {
       const p = JSON.parse(localStorage.getItem(PREFS_KEY) || "{}");
-      return { ...DEFAULT_PREFS, ...p, panels: { ...DEFAULT_PREFS.panels, ...(p.panels || {}) } };
-    } catch (e) { return { ...DEFAULT_PREFS, panels: { ...DEFAULT_PREFS.panels } }; }
+      const merged = { ...DEFAULT_PREFS, ...p };
+      return TABS.includes(merged.tab) ? merged : { ...merged, tab: "board" };
+    } catch (e) { return { ...DEFAULT_PREFS }; }
   }
   function setPrefs(patch) {
     prefs = { ...prefs, ...patch };
@@ -28,10 +30,15 @@
     XB.prefs = prefs;
     const dark = prefs.theme === "dark" || (prefs.theme === "system" && !matchMedia("(prefers-color-scheme: light)").matches);
     document.documentElement.dataset.theme = dark ? "dark" : "light";
-    document.querySelectorAll("[data-panel]").forEach(n => n.classList.toggle("hidden", !prefs.panels[n.dataset.panel]));
+    TABS.forEach(t => {
+      const active = t === prefs.tab;
+      $("tab-" + t).hidden = !active;
+      const b = $("tab-btn-" + t);
+      b.setAttribute("aria-selected", String(active));
+      b.tabIndex = active ? 0 : -1;
+    });
     document.querySelectorAll(".seg[data-pref] button").forEach(b =>
       b.setAttribute("aria-pressed", String(String(prefs[b.parentElement.dataset.pref]) === b.dataset.value)));
-    document.querySelectorAll("[data-panel-toggle]").forEach(c => { c.checked = !!prefs.panels[c.dataset.panelToggle]; });
     document.querySelectorAll("[data-filter]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.filter === prefs.eventFilter)));
     schedule(0);
     if (last) render(last);
@@ -209,7 +216,8 @@
     $("util-aside").textContent = host ? `${XB.pct(host.cpu.total_pct)} total` : "";
     if (!host) {
       body.replaceChildren(el("div", { class: "offline" }, `Host agent unreachable${s.host_error ? ` (${s.host_error})` : ""}. ` +
-        "The BMC panels still work; usage comes back when the xeon and its agent are up."));
+        "Check that the xeon is on and online in Tailscale, and that the agent is installed there " +
+        "(sudo ./deploy/install-xeon-agent.sh). Everything from the BMC keeps working meanwhile."));
       return;
     }
     const left = el("div"), right = el("div");
@@ -352,6 +360,61 @@
     toast.timer = setTimeout(() => { t.style.display = "none"; }, 6000);
   }
 
+  /* ---------- vitals strip (board tab) ---------- */
+  function vital(label, value, sub, onClick, dot) {
+    const b = el("button", { type: "button", class: "vital" });
+    const l = el("div", { class: "lbl" });
+    if (dot) { const i = el("i"); i.style.background = dot; l.appendChild(i); }
+    l.appendChild(document.createTextNode(label));
+    b.append(l, el("div", { class: "v" }, value), el("div", { class: "s" }, sub || "\u00a0"));
+    b.addEventListener("click", onClick);
+    return b;
+  }
+  function renderVitals(s) {
+    const T = tempsBy(s), F = fansBy(s), host = s.host, mem = host && host.memory;
+    const pickPart = (id) => () => {
+      if (id == null) { if (XB.board.selected) XB.board.select(XB.board.selected); return; }  // back to overview
+      if (XB.board.selected !== id) XB.board.select(id);
+    };
+    const tiles = [1, 2].map(n => {
+      const t = T[`CPU${n} Temp`], sock = socketOf(s, n - 1), h = t ? XB.heat(t.c, t.warn) : null;
+      return vital(`CPU${n}`, t ? XB.temp(t.c) : "—", sock ? `${XB.pct(sock.pct)} load` : (t ? `warn ${XB.temp(t.warn)}` : "no reading"),
+        pickPart(`cpu${n}`), h == null ? null : `var(--heat-${h})`);
+    });
+    tiles.push(vital("CPU load", host ? XB.pct(host.cpu.total_pct) : "—",
+      host && host.load ? `load avg ${host.load[0]}` : "host agent offline", () => setTab("performance")));
+    tiles.push(vital("Memory", mem ? XB.bytes(mem.used_bytes) : "—",
+      mem ? `of ${XB.bytes(mem.total_bytes)}` : (s.memory && s.memory.slots ? memSummary(s.memory.slots) : ""), () => setTab("performance")));
+    const fanVals = Object.values(XB.board.CONFIG.cpuFans).map(n => F[n] ? Math.round(F[n].rpm) : "—");
+    tiles.push(vital("CPU fans", fanVals.join(" / "), "RPM · " + Object.values(XB.board.CONFIG.cpuFans).join(" / "), pickPart("fan-FAN1")));
+    tiles.push(vital("Uptime", host ? XB.duration(host.uptime_s) : "—", host ? host.os : "host agent offline", pickPart(null)));
+    $("vitals").replaceChildren(...tiles);
+  }
+  function renderHealthBadge(s) {
+    const now = Date.now() / 1000;
+    const recent = (s.events || []).filter(e => { const t = Date.parse(e.time) / 1000; return !isNaN(t) && now - t < DAY; });
+    const kinds = recent.map(e => XB.sevKind(e.severity));
+    const n = kinds.filter(k => k === "warning" || k === "critical").length;
+    const b = $("health-badge");
+    b.classList.toggle("hidden", !n);
+    b.classList.toggle("crit", kinds.includes("critical"));
+    b.textContent = n ? String(n) : "";
+    b.title = n ? `${n} warning/critical events in the last 24 h` : "";
+  }
+  function setTab(tab, fromHash) {
+    if (!TABS.includes(tab)) return;
+    if (!fromHash) history.replaceState(null, "", "#" + tab);
+    if (tab !== prefs.tab) setPrefs({ tab });
+  }
+  function applyHash() {
+    const h = decodeURIComponent(location.hash.slice(1));
+    if (TABS.includes(h)) { setTab(h, true); return; }
+    if (h && XB.board.meta(h)) {  // e.g. #cpu2, #dimm-P1-A2
+      setTab("board", true);
+      if (XB.board.selected !== h) XB.board.select(h);
+    }
+  }
+
   /* ---------- render + polling ---------- */
   function render(s) {
     last = s;
@@ -359,10 +422,14 @@
       ? document.activeElement.getAttribute("data-fkey") : null;
     if (s.mode === "demo" && !s.host) s = { ...s, host: XB.demoHost(Date.now() / 1000, 0.45, demoT0), host_error: null };
     // Each panel renders on its own: one bad field can't blank the page.
-    const panels = [() => trackLoad(s), () => renderHeader(s), () => XB.board.update(s), () => renderDetail(s),
-      prefs.panels.charts && (() => renderCharts(s)), prefs.panels.util && (() => renderUtil(s)),
-      prefs.panels.procs && (() => renderProcs(s)), prefs.panels.events && (() => renderEvents(s)),
-      prefs.panels.sensors && (() => renderSensors(s)), $("settings").open && (() => renderControls(s))];
+    // Only the visible tab renders (charts need a laid-out width anyway).
+    const byTab = {
+      board: [() => renderVitals(s), () => XB.board.update(s), () => renderDetail(s)],
+      performance: [() => renderCharts(s), () => renderUtil(s), () => renderProcs(s)],
+      health: [() => renderEvents(s), () => renderSensors(s)],
+      control: [() => renderControls(s), () => renderLinks()],
+    };
+    const panels = [() => trackLoad(s), () => renderHeader(s), () => renderHealthBadge(s), ...byTab[prefs.tab]];
     panels.filter(Boolean).forEach(fn => { try { fn(); } catch (e) { console.error("render:", e); } });
     if (focusKey) {
       const n = document.querySelector(`[data-fkey="${CSS.escape(focusKey)}"]`);
@@ -394,14 +461,24 @@
   function init() {
     XB.board.init($("board"), () => { if (last) renderDetail(last.mode === "demo" && !last.host ? { ...last, host: XB.demoHost(Date.now() / 1000, 0.45, demoT0) } : last); });
     $("detail-reset").addEventListener("click", () => XB.board.select(XB.board.selected));
-    $("settings-btn").addEventListener("click", () => { if (last) renderControls(last); renderLinks(); $("settings").showModal(); });
+    $("settings-btn").addEventListener("click", () => $("settings").showModal());
+    const tabBtns = TABS.map(t => $("tab-btn-" + t));
+    tabBtns.forEach((b, i) => {
+      b.addEventListener("click", () => setTab(b.dataset.tab));
+      b.addEventListener("keydown", (e) => {  // arrow keys move between tabs
+        const d = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+        if (!d) return;
+        const next = tabBtns[(i + d + tabBtns.length) % tabBtns.length];
+        next.focus();
+        setTab(next.dataset.tab);
+      });
+    });
+    window.addEventListener("hashchange", applyHash);
     document.querySelectorAll("dialog [data-close]").forEach(b => b.addEventListener("click", () => b.closest("dialog").close()));
     document.querySelectorAll(".seg[data-pref] button").forEach(b => b.addEventListener("click", () => {
       const key = b.parentElement.dataset.pref;
       setPrefs({ [key]: key === "refresh" ? +b.dataset.value : b.dataset.value });
     }));
-    document.querySelectorAll("[data-panel-toggle]").forEach(c => c.addEventListener("change", () =>
-      setPrefs({ panels: { ...prefs.panels, [c.dataset.panelToggle]: c.checked } })));
     document.querySelectorAll("[data-filter]").forEach(b => b.addEventListener("click", () => setPrefs({ eventFilter: b.dataset.filter })));
     $("confirm-input").addEventListener("input", (e) => { $("confirm-ok").disabled = e.target.value.trim().toLowerCase() !== "xeon"; });
     $("confirm-cancel").addEventListener("click", () => { pending = null; $("confirm").close(); });
@@ -410,8 +487,7 @@
     window.addEventListener("resize", () => { if (last) render(last); });
     setInterval(() => { $("clock").textContent = new Date().toLocaleTimeString([], { hour12: false }); }, 250);
     if (new URLSearchParams(location.search).has("demo")) demoTick = XB.makeBrowserDemo();
-    const preselect = decodeURIComponent(location.hash.slice(1));  // e.g. #cpu2, #dimm-P1-A2
-    if (preselect && XB.board.meta(preselect)) XB.board.select(preselect);
+    applyHash();
     applyPrefs();
   }
   init();
