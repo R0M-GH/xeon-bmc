@@ -9,7 +9,7 @@ change settings, or clear logs. It only reads.
 Usage
 -----
   Live (BMC on your network):
-      python3 xeon_bmc.py --host 192.168.137.50 --user ADMIN
+      python3 xeon_bmc.py --host 192.168.137.50 --user dashboard
       (you'll be asked for the BMC password; it is never saved)
 
   Demo (no BMC needed, simulates a full boot, good for testing / B-roll):
@@ -27,9 +27,12 @@ Options
                      Without it, certificate checks are skipped for the BMC
                      only, because Supermicro BMCs ship a self-signed cert.
                      Only use that on your own LAN or over a VPN.
+  --allow-host NAME  also accept this Host header (e.g. the Tailscale serve
+                     name). Repeatable. Other names get a 403.
   --demo             simulated data, no BMC needed
 
-Password: set the BMC_PASSWORD environment variable, or type it at the prompt.
+Password: a systemd credential named "bmc-password" (see deploy/), the
+BMC_PASSWORD environment variable, or the prompt. Use a read-only BMC user.
 
 Safety
 ------
@@ -57,9 +60,17 @@ import urllib.error
 import urllib.request
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlsplit
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HISTORY_SECONDS = 600  # keep 10 minutes of temperature / power history
+EVENT_LIMIT = 12  # events kept in the state object
+LOG_FETCH_LIMIT = 30  # max log entries fetched one by one per slow poll
+LOGIN_RETRY_SECONDS = 60  # retry session login at most this often
+# Host headers always accepted. Anything else (DNS rebinding) gets a 403.
+LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
+# systemd LoadCredential= name for the password (see deploy/xeon-bmc.service)
+CREDENTIAL_NAME = "bmc-password"
 
 # X11 dual-socket "2-1-1" layout: 8 slots per CPU. Order = physical grouping
 # by memory controller (iMC0 = A/B/C, iMC1 = D/E/F).
@@ -159,6 +170,7 @@ class Redfish:
         self.timeout = timeout
         self.token = None
         self.session_uri = None
+        self.last_login = 0.0
         if ca_cert:
             self.ctx = ssl.create_default_context(cafile=ca_cert)
         else:
@@ -183,7 +195,12 @@ class Redfish:
                 req.add_header("Authorization", "Basic " + cred)
         return urllib.request.urlopen(req, timeout=self.timeout, context=self.ctx)
 
+    def login_due(self):
+        """True when there is no session and the last attempt is old enough."""
+        return self.token is None and time.time() - self.last_login >= LOGIN_RETRY_SECONDS
+
     def login(self):
+        self.last_login = time.time()
         try:
             resp = self._request(
                 "POST",
@@ -228,12 +245,21 @@ class Redfish:
         except Exception as e:  # network, JSON
             return None, type(e).__name__
 
-    def members(self, path):
+    def members(self, path, limit=None):
+        """Expand a collection. Members already inline are used as-is; with
+        `limit`, only the last `limit` linked members are fetched (Redfish log
+        collections list oldest first)."""
         coll, err = self.try_get(path)
         if not coll:
             return [], err
+        refs = coll.get("Members", [])
+        if limit is not None:
+            refs = refs[-limit:]
         out = []
-        for m in coll.get("Members", []):
+        for m in refs:
+            if len(m) > 1:  # inline object, not just {"@odata.id": ...}
+                out.append(m)
+                continue
             uri = m.get("@odata.id")
             if uri:
                 item, _ = self.try_get(uri)
@@ -288,7 +314,7 @@ def norm_cpus(items):
 def slot_name(dev):
     """Turn 'P1-DIMMA1' / 'P1_DIMMA1' / 'CPU1_DIMM_A1' into ('P1', 'A1')."""
     s = (dev.get("DeviceLocator") or dev.get("Name") or dev.get("Id") or "").upper()
-    m = re.search(r"(?:P|CPU)\s*([12])\D*DIMM\W*([A-F])\W*([12])", s)
+    m = re.search(r"(?:P|CPU)\s*([12])\D*DIMM[\W_]*([A-F])[\W_]*([12])", s)
     if not m:
         return None, None
     return "P" + m.group(1), m.group(2) + m.group(3)
@@ -389,7 +415,7 @@ def norm_snooping(sn):
     return None
 
 
-def norm_events(items, limit=12):
+def norm_events(items, limit=EVENT_LIMIT):
     ev = []
     for e in items:
         ev.append({
@@ -415,13 +441,14 @@ def live_loop(state, rf, interval, stop):
     tick = 0
     while not stop.is_set():
         try:
-            if tick == 0 and rf.token is None:
+            if rf.login_due():
                 rf.login()
             if tick % 10 == 0:  # slow: inventory, logs, manager
                 mgr, _ = rf.try_get("/redfish/v1/Managers/1")
                 cpus, _ = rf.members("/redfish/v1/Systems/1/Processors")
                 mem, _ = rf.members("/redfish/v1/Systems/1/Memory")
-                logs, _ = rf.members("/redfish/v1/Managers/1/LogServices/Log1/Entries")
+                logs, _ = rf.members("/redfish/v1/Managers/1/LogServices/Log1/Entries",
+                                     limit=LOG_FETCH_LIMIT)
                 state.update(
                     bmc={"firmware": (mgr or {}).get("FirmwareVersion")},
                     cpus=norm_cpus(cpus),
@@ -437,6 +464,8 @@ def live_loop(state, rf, interval, stop):
             power = norm_power(pw)
             code = fmt_code(norm_snooping(sn))
             c1, c2 = cpu_temps(temps)
+            if err == "HTTP 401":
+                err = "BMC rejected the username or password (HTTP 401)"
             state.update(
                 bmc={"reachable": sysj is not None, "error": err},
                 system=system, temps=temps, fans=fans, power=power,
@@ -545,7 +574,20 @@ def demo_loop(state, interval, stop):
 # --------------------------------------------------------------------------
 # Local web server (127.0.0.1 only)
 # --------------------------------------------------------------------------
-def make_handler(state):
+def host_allowed(host_header, allowed):
+    """Accept only local or explicitly allowed Host names. Binding to
+    127.0.0.1 alone does not stop DNS rebinding from a malicious web page."""
+    if not host_header:
+        return False
+    h = host_header.strip().lower()
+    if h.startswith("["):  # "[::1]:8765"
+        h = h[1:].split("]", 1)[0]
+    elif h.count(":") == 1:  # "name:8765"
+        h = h.split(":", 1)[0]
+    return h.rstrip(".") in allowed
+
+
+def make_handler(state, allowed_hosts=frozenset(LOCAL_HOSTS)):
     page_path = os.path.join(HERE, "index.html")
 
     class Handler(BaseHTTPRequestHandler):
@@ -561,15 +603,35 @@ def make_handler(state):
             self.wfile.write(body)
 
         def do_GET(self):
-            if self.path in ("/", "/index.html"):
+            if not host_allowed(self.headers.get("Host"), allowed_hosts):
+                self._send(403, b"forbidden host (see --allow-host)", "text/plain")
+                return
+            path = urlsplit(self.path).path  # ignore ?demo and other queries
+            if path in ("/", "/index.html"):
                 with open(page_path, "rb") as f:
                     self._send(200, f.read(), "text/html; charset=utf-8")
-            elif self.path == "/api/state":
+            elif path == "/api/state":
                 self._send(200, json.dumps(state.snapshot()).encode(), "application/json")
             else:
                 self._send(404, b"not found", "text/plain")
 
     return Handler
+
+
+def read_password(user, host):
+    """Password from a systemd credential, BMC_PASSWORD, or a prompt. Never saved."""
+    cred_dir = os.environ.get("CREDENTIALS_DIRECTORY")
+    if cred_dir:
+        path = os.path.join(cred_dir, CREDENTIAL_NAME)
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as f:
+                return f.read().rstrip("\r\n")
+    pw = os.environ.get("BMC_PASSWORD")
+    if pw:
+        return pw
+    if not sys.stdin.isatty():
+        sys.exit(f"No BMC password: set BMC_PASSWORD or the '{CREDENTIAL_NAME}' systemd credential.")
+    return getpass.getpass(f"BMC password for {user}@{host}: ")
 
 
 def main():
@@ -579,8 +641,12 @@ def main():
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--interval", type=float, default=3.0)
     ap.add_argument("--ca-cert")
+    ap.add_argument("--allow-host", action="append", default=[], metavar="NAME",
+                    help="extra Host name to accept, e.g. the Tailscale serve name (repeatable)")
     ap.add_argument("--demo", action="store_true")
     args = ap.parse_args()
+    allowed_hosts = frozenset(LOCAL_HOSTS | {h.strip().lower().rstrip(".")
+                                             for h in args.allow_host if h.strip()})
 
     if not args.demo and not args.host:
         ap.error("--host is required (or use --demo)")
@@ -592,14 +658,14 @@ def main():
     if args.demo:
         worker = threading.Thread(target=demo_loop, args=(state, args.interval, stop), daemon=True)
     else:
-        pw = os.environ.get("BMC_PASSWORD") or getpass.getpass(f"BMC password for {args.user}@{args.host}: ")
+        pw = read_password(args.user, args.host)
         rf = Redfish(args.host, args.user, pw, ca_cert=args.ca_cert)
         if not args.ca_cert:
             print("Note: skipping TLS certificate checks for the BMC (self-signed). LAN/VPN only.")
         worker = threading.Thread(target=live_loop, args=(state, rf, args.interval, stop), daemon=True)
     worker.start()
 
-    server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(state))
+    server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(state, allowed_hosts))
     print(f"Xeon BMC running: http://127.0.0.1:{args.port}   (Ctrl+C to quit)")
 
     def shutdown(*_):
@@ -607,6 +673,7 @@ def main():
         threading.Thread(target=server.shutdown, daemon=True).start()
 
     signal.signal(signal.SIGINT, shutdown)
+    signal.signal(signal.SIGTERM, shutdown)  # systemctl stop: still log out of the BMC
     try:
         server.serve_forever()
     finally:

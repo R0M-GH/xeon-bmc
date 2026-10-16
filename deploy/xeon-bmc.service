@@ -1,0 +1,40 @@
+# Xeon BMC dashboard as a hardened system service (installed by install-jetson.sh).
+# Listens on 127.0.0.1 only; `tailscale serve` puts it on the tailnet over HTTPS.
+[Unit]
+Description=Xeon BMC dashboard (read-only Redfish, 127.0.0.1)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/xeon-bmc/config
+# The password file is root-only; systemd hands the service a private copy.
+LoadCredential=bmc-password:/etc/xeon-bmc/bmc-password
+ExecStart=/usr/bin/python3 /opt/xeon-bmc/xeon_bmc.py --host ${BMC_HOST} --user ${BMC_USER} --port ${PORT} --allow-host ${ALLOW_HOST}
+Environment=PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+Restart=on-failure
+RestartSec=10
+
+# Sandboxing: throwaway user, read-only system, no extra privileges.
+DynamicUser=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

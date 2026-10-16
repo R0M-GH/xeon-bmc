@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# Install or update the Xeon BMC dashboard on the Jetson.
+#
+#   cd ~/xeon-bmc && sudo ./deploy/install-jetson.sh
+#
+# - copies the app to /opt/xeon-bmc
+# - asks for the read-only BMC user's password once (input hidden) and stores it
+#   root-only in /etc/xeon-bmc/bmc-password. Re-run with RESET_PASSWORD=1 to change it.
+# - installs and starts the xeon-bmc systemd service (127.0.0.1:8765)
+# - publishes it to the tailnet only with `tailscale serve` on HTTPS port 8443
+#   (port 443 is left alone; T3 Code uses it). Never Funnel.
+set -euo pipefail
+
+BMC_HOST="${BMC_HOST:-192.168.137.50}"
+BMC_USER="${BMC_USER:-dashboard}"
+PORT="${PORT:-8765}"
+TS_HTTPS_PORT="${TS_HTTPS_PORT:-8443}"
+APP_DIR=/opt/xeon-bmc
+CONF_DIR=/etc/xeon-bmc
+SRC_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+
+if [ "$(id -u)" -ne 0 ]; then
+  echo "Run with sudo: sudo $0" >&2
+  exit 1
+fi
+
+TS_NAME="$(tailscale status --self --json | python3 -c \
+  'import sys, json; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))')"
+if [ -z "$TS_NAME" ]; then
+  echo "Could not read this machine's Tailscale name. Is Tailscale up?" >&2
+  exit 1
+fi
+
+echo "==> Installing app to $APP_DIR"
+install -d -m 755 "$APP_DIR"
+install -m 644 "$SRC_DIR/xeon_bmc.py" "$SRC_DIR/index.html" "$APP_DIR/"
+
+echo "==> Writing $CONF_DIR/config"
+install -d -m 700 "$CONF_DIR"
+cat > "$CONF_DIR/config" <<EOF
+BMC_HOST=$BMC_HOST
+BMC_USER=$BMC_USER
+PORT=$PORT
+ALLOW_HOST=$TS_NAME
+EOF
+chmod 600 "$CONF_DIR/config"
+
+if [ ! -s "$CONF_DIR/bmc-password" ] || [ "${RESET_PASSWORD:-0}" = "1" ]; then
+  read -r -s -p "Password for BMC user '$BMC_USER' (input hidden): " pw
+  echo
+  if [ -z "$pw" ]; then
+    echo "Empty password, aborting." >&2
+    exit 1
+  fi
+  (umask 077 && printf '%s' "$pw" > "$CONF_DIR/bmc-password")
+  unset pw
+fi
+chown root:root "$CONF_DIR/bmc-password"
+chmod 600 "$CONF_DIR/bmc-password"
+
+echo "==> Installing and starting xeon-bmc.service"
+install -m 644 "$SRC_DIR/deploy/xeon-bmc.service" /etc/systemd/system/xeon-bmc.service
+systemctl daemon-reload
+systemctl enable xeon-bmc.service >/dev/null
+systemctl restart xeon-bmc.service
+
+echo "==> Publishing to the tailnet: https://$TS_NAME:$TS_HTTPS_PORT/"
+tailscale serve --bg --https="$TS_HTTPS_PORT" "http://127.0.0.1:$PORT"
+
+sleep 10  # first poll also walks inventory and logs
+systemctl --no-pager --lines=8 status xeon-bmc.service || true
+echo
+if curl -fsS -m 5 "http://127.0.0.1:$PORT/api/state" | python3 -c \
+  'import sys, json; b = json.load(sys.stdin)["bmc"]; print("BMC reachable:", b["reachable"], "| error:", b["error"])'; then
+  :
+else
+  echo "Dashboard did not answer yet; check: journalctl -u xeon-bmc -n 50" >&2
+fi
+echo "Open: https://$TS_NAME:$TS_HTTPS_PORT/"

@@ -411,7 +411,8 @@ function lineChart(svgId, ttId, wrapId, series, opts) {
   // crosshair + tooltip
   const cross = sv("line", { y1: pad.t, y2: H - pad.b, stroke: css("--axis"), "stroke-width": 1, visibility: "hidden" });
   svg.appendChild(cross);
-  const hit = sv("rect", { x: pad.l, y: 0, width: Math.max(0, W - pad.l - pad.r), height: H, fill: "transparent", tabindex: 0 });
+  const hit = sv("rect", { x: pad.l, y: 0, width: Math.max(0, W - pad.l - pad.r), height: H, fill: "transparent", tabindex: 0,
+    "data-fkey": "chart-" + svgId });
   svg.appendChild(hit);
   const show = (px) => {
     let best = 0, bd = Infinity;
@@ -443,6 +444,17 @@ function fmtModel(m) {
   return (m || "").replace(/\(R\)|\(TM\)/g, "").replace(/\s+CPU\s+@.*$/, "").replace(/\s+/g, " ").trim() || "—";
 }
 function render(s) {
+  // The whole page is rebuilt every second; remember which control had
+  // keyboard focus so it can be restored afterwards.
+  const focusKey = document.activeElement && document.activeElement.getAttribute
+    ? document.activeElement.getAttribute("data-fkey") : null;
+  renderAll(s);
+  if (focusKey) {
+    const n = document.querySelector(`[data-fkey="${focusKey}"]`);
+    if (n && n !== document.activeElement) n.focus({ preventScroll: true });
+  }
+}
+function renderAll(s) {
   lastState = s;
   const sys = s.system || {}, bmc = s.bmc || {};
   // header
@@ -530,7 +542,7 @@ function render(s) {
     (mine.length ? mine : ["A1","A2","B1","C1","D1","D2","E1","F1"].map(sl => ({ cpu, slot: sl, kind: "empty" })))
       .forEach((d, i) => {
         if (i === 4) grid.appendChild(el("div", { class: "imc-gap" }));
-        const cell = el("div", { class: "dimm " + d.kind, tabindex: 0, role: "img",
+        const cell = el("div", { class: "dimm " + d.kind, tabindex: 0, role: "img", "data-fkey": `dimm-${cpu}-${d.slot}`,
           "aria-label": `${cpu}-DIMM${d.slot}: ${d.kind}${d.gib ? " " + d.gib + " GB" : ""}` });
         cell.append(el("span", {}, d.slot), el("span", { class: "sz" }, d.gib ? `${d.gib}G` : (d.kind === "fault" ? "!" : "")));
         const showTip = () => {
@@ -612,8 +624,10 @@ function makeBrowserDemo() {
     if (v <= 0x8F) return "Loading drivers (DXE)";
     if (v <= 0xAF) return "Finding boot devices (BDS)";
     if (v <= 0xBF) return "Memory training";
-    return "Late boot";
-  };
+    if (v <= 0xDF) return "Late boot / option ROMs";
+    if (v <= 0xEF) return "Resume from sleep (S3)";
+    return "BIOS recovery";
+  };  // keep in sync with post_stage() in xeon_bmc.py
   const slots = [];
   ["P1","P2"].forEach(cpu => SLOTS.forEach(sl => {
     if (sl === "A1" || sl === "D1") slots.push({ cpu, slot: sl, kind: "dram", gib: 16, speed: 2666, part: "MTA18ASF2G72PZ-2G9E1" });
