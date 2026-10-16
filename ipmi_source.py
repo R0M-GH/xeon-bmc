@@ -1,0 +1,348 @@
+"""
+IPMI data source for Xeon BMC: runs `ipmitool` over LAN (IPMI 2.0, lanplus)
+with a User-privilege account and parses its text output.
+
+Why: Supermicro locks most of Redfish behind a paid license (SFT-DCMS / OOB),
+but plain IPMI sensor, SEL and chassis reads are free and allowed for a
+read-only "User" account. Read-only: only sdr/sensor/sel/chassis status/mc
+info/fru reads are ever issued.
+
+The password never goes on the command line (it would show in `ps`): ipmitool
+gets a file path (-f) or the IPMI_PASSWORD environment variable (-E).
+"""
+
+import os
+import re
+import subprocess
+import tempfile
+from datetime import datetime
+
+IPMI_TIMEOUT = 20  # seconds per ipmitool call
+# ipmitool prints this when the session can't be opened: wrong password,
+# locked account, or BMC unreachable. Treated as "back off and retry later".
+SESSION_ERRORS = ("unable to establish", "rakp", "unauthorized name", "invalid user name",
+                  "insufficient privilege", "activate session")
+
+
+class IpmiError(Exception):
+    pass
+
+
+class IpmiSessionError(IpmiError):
+    pass
+
+
+class Ipmi:
+    """Read-only ipmitool wrapper."""
+
+    def __init__(self, host, user, password=None, password_file=None,
+                 ipmitool="ipmitool", timeout=IPMI_TIMEOUT):
+        self.host = host
+        self.timeout = timeout
+        self.base = [ipmitool, "-I", "lanplus", "-H", host, "-U", user,
+                     "-L", "USER", "-N", "3", "-R", "2"]
+        self.env = dict(os.environ)
+        if password_file:
+            self.base += ["-f", password_file]
+        else:
+            self.base += ["-E"]
+            self.env["IPMI_PASSWORD"] = password or ""
+        self.sdr_cache = None
+
+    def command(self, *args):
+        cmd = list(self.base)
+        if self.sdr_cache:
+            cmd += ["-S", self.sdr_cache]
+        return cmd + list(args)
+
+    def run(self, *args):
+        try:
+            p = subprocess.run(self.command(*args), capture_output=True, text=True,
+                               timeout=self.timeout, env=self.env)
+        except FileNotFoundError:
+            raise IpmiError("ipmitool is not installed (sudo apt install ipmitool)") from None
+        except subprocess.TimeoutExpired:
+            raise IpmiError(f"ipmitool timed out after {self.timeout}s") from None
+        if p.returncode != 0:
+            msg = " ".join((p.stderr or p.stdout).split())[:160] or f"exit {p.returncode}"
+            if any(s in msg.lower() for s in SESSION_ERRORS):
+                raise IpmiSessionError(msg)
+            raise IpmiError(msg)
+        return p.stdout
+
+    def try_run(self, *args):
+        """(output, None) or (None, error message). Session errors still raise."""
+        try:
+            return self.run(*args), None
+        except IpmiSessionError:
+            raise
+        except IpmiError as e:
+            return None, str(e)
+
+    def cache_sdr(self):
+        """Dump the sensor definitions once so later calls skip re-reading them."""
+        fd, path = tempfile.mkstemp(prefix="xeon-bmc-sdr-")
+        os.close(fd)
+        try:
+            self.sdr_cache = None
+            self.run("sdr", "dump", path)
+            self.sdr_cache = path
+        except IpmiError:
+            os.unlink(path)
+            raise
+
+    def close(self):
+        if self.sdr_cache and os.path.exists(self.sdr_cache):
+            os.unlink(self.sdr_cache)
+        self.sdr_cache = None
+
+
+# --------------------------------------------------------------------------
+# Parsers for ipmitool text output
+# --------------------------------------------------------------------------
+_NUM = re.compile(r"^(-?\d+(?:\.\d+)?)\s*(.*)$")
+
+
+def _num(s):
+    try:
+        return float(s)
+    except (TypeError, ValueError):
+        return None
+
+
+def parse_sdr(text):
+    """`sdr elist full` -> [{name, status, value, unit}]"""
+    out = []
+    for line in (text or "").splitlines():
+        parts = [p.strip() for p in line.split("|")]
+        if len(parts) < 5 or not parts[0]:
+            continue
+        m = _NUM.match(parts[4])
+        value, unit = (float(m.group(1)), m.group(2)) if m else (None, parts[4])
+        out.append({"name": parts[0], "status": parts[2].lower(), "value": value, "unit": unit})
+    return out
+
+
+def parse_thresholds(text):
+    """`sensor` -> {name: {"warn": upper non-critical, "crit": upper critical}}"""
+    out = {}
+    for line in (text or "").splitlines():
+        parts = [p.strip() for p in line.split("|")]
+        if len(parts) >= 9 and parts[0]:
+            out[parts[0]] = {"warn": _num(parts[7]), "crit": _num(parts[8])}
+    return out
+
+
+def parse_kv(text):
+    """'Key   : Value' lines (chassis status, mc info, fru print) -> dict"""
+    out = {}
+    for line in (text or "").splitlines():
+        key, sep, val = line.partition(":")
+        if sep and key.strip() and key.strip() not in out:
+            out[key.strip()] = val.strip()
+    return out
+
+
+def sel_time(date, time_str):
+    """'10/15/2026', '01:15:12 PM EDT' -> '2026-10-15T13:15:12' (raw text on failure)"""
+    t = " ".join(time_str.split()[:2])
+    try:
+        return datetime.strptime(f"{date} {t}", "%m/%d/%Y %I:%M:%S %p").isoformat()
+    except ValueError:
+        try:
+            return datetime.strptime(f"{date} {time_str.split()[0]}", "%m/%d/%Y %H:%M:%S").isoformat()
+        except (ValueError, IndexError):
+            return f"{date} {time_str}".strip()
+
+
+def sel_severity(event, direction):
+    ev = event.lower()
+    if direction.lower().startswith("deasserted"):
+        return "OK"
+    if "non-critical" in ev:
+        return "Warning"
+    if "critical" in ev or "non-recoverable" in ev:
+        return "Critical"
+    return "Info"
+
+
+def parse_sel(text, limit):
+    """`sel elist` -> newest-first [{time, severity, message}]"""
+    events = []
+    for line in (text or "").splitlines():
+        parts = [p.strip() for p in line.split("|")]
+        if len(parts) < 6:
+            continue
+        _, date, time_str, sensor, event, direction = parts[:6]
+        detail = parts[6] if len(parts) > 6 else ""
+        msg = f"{sensor}: {event}" if event else sensor
+        if direction.lower().startswith("deasserted"):
+            msg += " (cleared)"
+        if detail:
+            msg += f", {detail}"
+        events.append({"time": sel_time(date, time_str),
+                       "severity": sel_severity(event, direction), "message": msg})
+    events.reverse()
+    return events[:limit]
+
+
+# --------------------------------------------------------------------------
+# Normalizers: parsed IPMI data -> dashboard state (same shape as Redfish)
+# --------------------------------------------------------------------------
+STATUS_HEALTH = {"ok": "OK", "nc": "Warning", "cr": "Critical", "nr": "Critical"}
+_DIMM = re.compile(r"^(P[12])-DIMM([A-F][12]) Temp$", re.I)
+
+
+def health_of(readings, chassis):
+    """Worst sensor status, plus chassis fault flags."""
+    rank = {"OK": 0, "Warning": 1, "Critical": 2}
+    worst = "OK"
+    for r in readings:
+        h = STATUS_HEALTH.get(r["status"])
+        if h and rank[h] > rank[worst]:
+            worst = h
+    faults = ("Main Power Fault", "Power Control Fault", "Cooling/Fan Fault", "Drive Fault")
+    if worst == "OK" and any((chassis or {}).get(f) == "true" for f in faults):
+        worst = "Warning"
+    return worst if readings else None
+
+
+def thermal(readings, thresholds):
+    """-> (temps, fans, dimm_temps). DIMM temperatures go to the memory map."""
+    temps, fans, dimm = [], [], {}
+    for r in readings:
+        if r["value"] is None:
+            continue
+        unit = r["unit"].lower()
+        if "degrees c" in unit:
+            m = _DIMM.match(r["name"])
+            if m:
+                dimm[(m.group(1).upper(), m.group(2).upper())] = r["value"]
+                continue
+            th = thresholds.get(r["name"], {})
+            temps.append({"name": r["name"], "c": r["value"], "warn": th.get("warn"),
+                          "crit": th.get("crit"), "health": STATUS_HEALTH.get(r["status"])})
+        elif unit == "rpm":
+            fans.append({"name": r["name"], "rpm": r["value"],
+                         "health": STATUS_HEALTH.get(r["status"])})
+    return temps, fans, dimm
+
+
+def memory(dimm_temps, host_info, slot_order, powered):
+    """Slot map from host_info.json, checked against live DIMM sensors.
+
+    While the host is on, a DIMM temperature reading means the slot is
+    populated. A configured DIMM with no reading is shown as a fault (missing
+    or mapped out); an unexpected reading shows up as unknown DRAM. While the
+    host is off, DIMM sensors read nothing, so the config is shown as is.
+    """
+    configured = {(m["cpu"], m["slot"]): m for m in (host_info or {}).get("memory", [])}
+    slots = []
+    for cpu in ("P1", "P2"):
+        for s in slot_order:
+            conf = configured.get((cpu, s))
+            temp = dimm_temps.get((cpu, s))
+            slot = {"cpu": cpu, "slot": s, "kind": "empty"}
+            if conf:
+                slot.update({k: conf.get(k) for k in ("kind", "gib", "speed", "part")})
+                if powered and temp is None:
+                    slot["kind"] = "fault"
+            elif powered and temp is not None:
+                slot["kind"] = "dram"
+            if temp is not None:
+                slot["temp"] = temp
+            slots.append(slot)
+    total = sum(m.get("gib") or 0 for m in configured.values() if m.get("kind") == "dram")
+    return {"total_gib": total or None, "slots": slots}
+
+
+# --------------------------------------------------------------------------
+# Poller and self-check
+# --------------------------------------------------------------------------
+POST_NOTE = "Needs Supermicro's Redfish license (not available over IPMI)"
+
+
+def cpu_temp(temps, n):
+    return next((t["c"] for t in temps if t["name"].lower().replace(" ", "").startswith(f"cpu{n}")), None)
+
+
+def slow_poll(state, ipmi, info, event_limit):
+    """Thresholds, firmware, board and events. Each part may fail on its own."""
+    if ipmi.sdr_cache is None:
+        try:
+            ipmi.cache_sdr()
+        except IpmiSessionError:
+            raise
+        except IpmiError:
+            pass  # works without the cache, just slower
+    thresholds = parse_thresholds(ipmi.try_run("sensor")[0])
+    mc = parse_kv(ipmi.try_run("mc", "info")[0])
+    fru = parse_kv(ipmi.try_run("fru", "print", "0")[0])
+    sel, sel_err = ipmi.try_run("sel", "elist", "last", str(event_limit))
+    events = parse_sel(sel, event_limit) if sel is not None else [
+        {"time": None, "severity": "Warning", "message": f"Can't read the event log: {sel_err}"}]
+    cpus = [dict(c, health=None) for c in info.get("cpus", [])]
+    state.update(
+        bmc={"firmware": mc.get("Firmware Revision")},
+        system={"manufacturer": fru.get("Board Mfg") or "Supermicro",
+                "model": fru.get("Board Product") or mc.get("Product Name"),
+                "bios": info.get("bios"), "hostname": info.get("hostname"),
+                "cpu_count": len(cpus) or None, "boot_progress": None},
+        cpus=cpus, events=events,
+    )
+    return thresholds
+
+
+def ipmi_loop(state, ipmi, info, slot_order, interval, stop, event_limit, retry_seconds):
+    thresholds, tick = {}, 0
+    while not stop.is_set():
+        try:
+            if tick % 10 == 0:  # slow: thresholds, firmware, board, event log
+                thresholds = slow_poll(state, ipmi, info, event_limit) or thresholds
+            readings = parse_sdr(ipmi.run("sdr", "elist", "full"))
+            chassis = parse_kv(ipmi.try_run("chassis", "status")[0])
+            power = {"on": "On", "off": "Off"}.get(chassis.get("System Power"))
+            temps, fans, dimm = thermal(readings, thresholds)
+            mem = memory(dimm, info, slot_order, power == "On")
+            state.update(
+                bmc={"reachable": True, "error": None},
+                system={"power": power, "health": health_of(readings, chassis),
+                        "memory_gib": mem["total_gib"]},
+                temps=temps, fans=fans, memory=mem,
+                power={"watts": None, "available": False},
+                post={"code": None, "stage": None, "available": False, "note": POST_NOTE},
+            )
+            state.push_history(cpu_temp(temps, 1), cpu_temp(temps, 2), None)
+        except IpmiSessionError as e:
+            # Wrong password, locked account, or BMC down: don't hammer it.
+            state.update(bmc={"reachable": False,
+                              "error": f"Can't open an IPMI session (password, lockout or BMC down): {e}"})
+            stop.wait(retry_seconds)
+        except IpmiError as e:
+            state.update(bmc={"reachable": False, "error": str(e)})
+        tick += 1
+        stop.wait(interval)
+
+
+CHECK_COMMANDS = [("sdr", "elist", "full"), ("sensor",), ("chassis", "status"),
+                  ("mc", "info"), ("fru", "print", "0"), ("sel", "elist", "last", "3")]
+
+
+def run_check(ipmi):
+    """Print whether each ipmitool read works for this account, then a summary."""
+    outputs = {}
+    for args in CHECK_COMMANDS:
+        name = " ".join(args)
+        try:
+            outputs[name] = ipmi.run(*args)
+            print(f"OK    {name}  ({len(outputs[name].splitlines())} lines)")
+        except IpmiSessionError as e:
+            print(f"FAIL  {name}  session: {e}")
+            return 1
+        except IpmiError as e:
+            print(f"FAIL  {name}  {e}")
+    readings = parse_sdr(outputs.get("sdr elist full"))
+    temps, fans, dimm = thermal(readings, {})
+    print(f"temps: {len(temps)}  fans: {len(fans)}  DIMM sensors with readings: {len(dimm)}")
+    print(f"power: {parse_kv(outputs.get('chassis status')).get('System Power')}")
+    return 0

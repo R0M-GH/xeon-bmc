@@ -7,10 +7,13 @@ Context for Claude Code working in this repo.
 Xeon BMC: a read-only live dashboard for a Supermicro BMC (Redfish), for Rom's dual-Xeon
 workstation. Two files do everything:
 
-- `xeon_bmc.py`: Python 3 standard library only. Logs into the BMC via Redfish
-  (`/redfish/v1/SessionService/Sessions`, falls back to basic auth), polls it, normalizes
-  the JSON into one state object, serves `index.html` and `/api/state` on 127.0.0.1.
-  `--demo` simulates a boot without a BMC.
+- `xeon_bmc.py`: Python 3 standard library only. Polls the BMC, normalizes the data into
+  one state object, serves `index.html` and `/api/state` on 127.0.0.1. `--demo`
+  simulates a boot without a BMC. `--source redfish` keeps the original Redfish client.
+- `ipmi_source.py`: the default data source. Runs read-only `ipmitool -I lanplus -L USER`
+  commands and parses the text. Redfish on this board needs Supermicro's paid DCMS/OOB
+  license (403 "Not licensed" for a User account), so IPMI is what actually works.
+- `host_info.json`: static CPU models and DIMM layout that IPMI can't report.
 - `index.html`: the whole UI (vanilla JS + inline SVG, no build step, no external
   requests). Polls `/api/state` every second. If no helper answers on first load, or the
   URL has `?demo`, it runs an in-browser simulation.
@@ -31,7 +34,7 @@ workstation. Two files do everything:
   Jetson and owns `tailscale serve` port 443, so the dashboard uses 8443.
 - ATX PSU, so no power reading.
 
-## Redfish endpoints used
+## Redfish endpoints (only with `--source redfish` and a license)
 
 `Systems/1`, `Systems/1/Processors`, `Systems/1/Memory`, `Chassis/1/Thermal`,
 `Chassis/1/Power`, `Managers/1`, `Managers/1/LogServices/Log1/Entries`,
@@ -48,7 +51,9 @@ defensively in `norm_snooping`).
 - **No secrets in the repo.** Password comes from a prompt or `BMC_PASSWORD`. Never log
   it, never write it to disk, never commit `.env`. No photos of the BMC password sticker.
 - **Untrusted strings.** BMC data goes into the DOM with `textContent`, never `innerHTML`.
-- Keep it dependency-free (stdlib Python, no npm, no CDN) unless Rom asks.
+- Keep it dependency-free (stdlib Python, no npm, no CDN) unless Rom asks. Exception
+  Rom approved: the `ipmitool` binary for the IPMI source.
+- Never pass the BMC password in argv (`-P`); use `-f file` or `-E` (IPMI_PASSWORD).
 - Writing style for docs: no em dashes.
 
 ## Dev loop
@@ -68,4 +73,3 @@ Deploy: copy the repo to `~/xeon-bmc` on the Jetson, then `sudo ./deploy/install
 - Event log severity filter; DIMM tooltip with temperature per DIMM if exposed.
 - Optane region / namespace status (would need an agent on the host, not Redfish).
 - Port the UI to the 5.25" bay status screen (small display, simplified layout).
-- Optional ipmitool fallback for sensors when Redfish is unavailable.

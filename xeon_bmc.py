@@ -39,6 +39,8 @@ Safety
   * The dashboard only listens on 127.0.0.1 (this computer). Do not change that,
     and never expose the BMC itself to the internet.
   * Read-only: only HTTP GETs to the BMC, plus Redfish session login/logout.
+    The default --source ipmi only runs ipmitool reads (sdr, sensor, sel
+    elist, chassis status, mc info, fru print); see ipmi_source.py.
 
 Standard library only. Python 3.8+.
 """
@@ -61,6 +63,8 @@ import urllib.request
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
+
+import ipmi_source
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HISTORY_SECONDS = 600  # keep 10 minutes of temperature / power history
@@ -696,6 +700,31 @@ def read_password(user, host, password_file=None):
     return getpass.getpass(f"BMC password for {user}@{host}: ")
 
 
+def password_path(password_file):
+    """A non-empty file ipmitool can read the password from (never put it in argv)."""
+    cred_dir = os.environ.get("CREDENTIALS_DIRECTORY")
+    candidates = ([password_file] if password_file else []) + \
+                 ([os.path.join(cred_dir, CREDENTIAL_NAME)] if cred_dir else [])
+    return next((p for p in candidates if os.path.exists(p) and os.path.getsize(p) > 0), None)
+
+
+def make_ipmi(args):
+    path = password_path(args.password_file)
+    pw = None if path else read_password(args.user, args.host)
+    return ipmi_source.Ipmi(args.host, args.user, password=pw, password_file=path)
+
+
+def load_host_info(path):
+    """Static facts IPMI can't report (CPU model, DIMM sizes). Optional."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as e:
+        sys.exit(f"Can't read {path}: {e}")
+
+
 def main():
     ap = argparse.ArgumentParser(description="Read-only Supermicro BMC dashboard")
     ap.add_argument("--host")
@@ -708,7 +737,12 @@ def main():
     ap.add_argument("--password-file", metavar="PATH",
                     help="read the BMC password from this file (e.g. /etc/xeon-bmc/bmc-password)")
     ap.add_argument("--check", action="store_true",
-                    help="log in, print the status of each Redfish endpoint used, and exit")
+                    help="log in, print whether each BMC read works for this account, and exit")
+    ap.add_argument("--source", choices=("ipmi", "redfish"), default="ipmi",
+                    help="ipmi (default; free, works with a read-only user) or redfish "
+                         "(needs Supermicro's DCMS/OOB license on X11)")
+    ap.add_argument("--host-info", default=os.path.join(HERE, "host_info.json"), metavar="PATH",
+                    help="static CPU / DIMM facts for the ipmi source")
     ap.add_argument("--demo", action="store_true")
     args = ap.parse_args()
     allowed_hosts = frozenset(LOCAL_HOSTS | {h.strip().lower().rstrip(".")
@@ -716,16 +750,23 @@ def main():
 
     if not args.demo and not args.host:
         ap.error("--host is required (or use --demo)")
+    if args.check and args.source == "ipmi":
+        sys.exit(ipmi_source.run_check(make_ipmi(args)))
     if args.check:
         pw = read_password(args.user, args.host, args.password_file)
         sys.exit(run_check(Redfish(args.host, args.user, pw, ca_cert=args.ca_cert), args.user))
 
     state = State("demo" if args.demo else "live", "demo" if args.demo else args.host)
     stop = threading.Event()
-    rf = None
+    rf = ipmi = None
 
     if args.demo:
         worker = threading.Thread(target=demo_loop, args=(state, args.interval, stop), daemon=True)
+    elif args.source == "ipmi":
+        ipmi = make_ipmi(args)
+        worker = threading.Thread(target=ipmi_source.ipmi_loop, daemon=True, args=(
+            state, ipmi, load_host_info(args.host_info), SLOT_ORDER, args.interval, stop,
+            EVENT_LIMIT, LOGIN_RETRY_SECONDS))
     else:
         pw = read_password(args.user, args.host, args.password_file)
         rf = Redfish(args.host, args.user, pw, ca_cert=args.ca_cert)
@@ -749,6 +790,8 @@ def main():
         stop.set()
         if rf:
             rf.logout()
+        if ipmi:
+            ipmi.close()
         print("Stopped.")
 
 

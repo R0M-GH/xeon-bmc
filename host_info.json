@@ -1,0 +1,19 @@
+{
+  "_comment": "Static facts IPMI can't report (no Redfish license). Edit when hardware changes. Live DIMM sensors still flag missing or unexpected modules.",
+  "hostname": "xeon",
+  "bios": "4.7",
+  "cpus": [
+    {"socket": "CPU1", "model": "Intel Xeon Gold 6252", "cores": 24, "threads": 48, "max_mhz": 3700},
+    {"socket": "CPU2", "model": "Intel Xeon Gold 6252", "cores": 24, "threads": 48, "max_mhz": 3700}
+  ],
+  "memory": [
+    {"cpu": "P1", "slot": "A1", "kind": "dram", "gib": 16, "speed": 2666},
+    {"cpu": "P1", "slot": "A2", "kind": "pmem", "gib": 128, "speed": 2666},
+    {"cpu": "P1", "slot": "D1", "kind": "dram", "gib": 16, "speed": 2666},
+    {"cpu": "P1", "slot": "D2", "kind": "pmem", "gib": 128, "speed": 2666},
+    {"cpu": "P2", "slot": "A1", "kind": "dram", "gib": 16, "speed": 2666},
+    {"cpu": "P2", "slot": "A2", "kind": "pmem", "gib": 128, "speed": 2666},
+    {"cpu": "P2", "slot": "D1", "kind": "dram", "gib": 16, "speed": 2666},
+    {"cpu": "P2", "slot": "D2", "kind": "pmem", "gib": 128, "speed": 2666}
+  ]
+}

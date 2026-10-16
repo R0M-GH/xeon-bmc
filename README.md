@@ -5,12 +5,12 @@ workstation (Supermicro X11DAi-N, 2× Xeon Gold 6252, Intel Optane persistent me
 
 ![Xeon BMC dashboard](docs/screenshot.png)
 
-It talks to the BMC over the standard **Redfish** API and shows:
+It reads the BMC over **IPMI** (via `ipmitool`, with a read-only account) and shows:
 
 - Power state, health, board and BIOS version
-- Live **POST code** with a rough boot-stage hint
+- Live **POST code** with a rough boot-stage hint (Redfish source only, see Known limits)
 - Both CPUs: model, cores, temperature
-- A 16-slot **memory map**: DRAM, Optane PMem, empty, or faulted slots
+- A 16-slot **memory map**: DRAM, Optane PMem, empty, or faulted slots, with per-DIMM temperature
 - CPU temperature history (last 10 minutes), fan speeds, other sensors
 - The BMC event log
 
@@ -22,18 +22,27 @@ it simulates a full boot in your browser.
 ```
 laptop / phone ──Tailscale HTTPS──> Jetson: tailscale serve :8443
                                       └─> xeon_bmc.py (127.0.0.1:8765)
-                                            └─Redfish/HTTPS─> BMC 192.168.137.50
+                                            └─ipmitool (IPMI over LAN)─> BMC 192.168.137.50
                                                (Jetson Ethernet <-> xeon LAN1, private cable)
 ```
 
-`xeon_bmc.py` is a small Python helper (standard library only) that logs into the BMC,
-polls it every few seconds, and serves `index.html` plus a JSON endpoint
-(`/api/state`). Browsers can't talk to the BMC directly (self-signed certificate,
-no CORS), which is why the helper exists.
+`xeon_bmc.py` is a small Python helper (standard library only) that polls the BMC every
+few seconds and serves `index.html` plus a JSON endpoint (`/api/state`). Browsers can't
+talk to the BMC directly, which is why the helper exists.
+
+**Data sources** (`--source`):
+
+- `ipmi` (default): runs `ipmitool -I lanplus -L USER` reads (`sdr`, `sensor`,
+  `sel elist`, `chassis status`, `mc info`, `fru print`). Free, and works with a
+  User-privilege account. IPMI can't report CPU models or DIMM sizes, so those come from
+  `host_info.json`; live per-DIMM sensors still flag missing or unexpected modules.
+- `redfish`: the original Redfish client. On this X11 board almost every endpoint
+  returns `403 Not licensed ... SUM DCMS OOB` without Supermicro's paid license, so it
+  is only useful if you buy one.
 
 ## Run it
 
-Python 3.8+ only. No packages to install.
+Python 3.8+ and `ipmitool` (`sudo apt install ipmitool`). No Python packages.
 
 ```bash
 # Simulated data, no server needed
@@ -57,6 +66,10 @@ Then open <http://127.0.0.1:8765>. Press F11 for full screen.
 | `--interval` | Poll interval in seconds (default 3) |
 | `--ca-cert` | Verify the BMC certificate against this file |
 | `--allow-host` | Extra Host name to accept, e.g. the Tailscale name (repeatable) |
+| `--source` | `ipmi` (default) or `redfish` (needs the Supermicro license) |
+| `--host-info` | Static CPU / DIMM facts for the ipmi source (default `host_info.json`) |
+| `--password-file` | Read the BMC password from a file |
+| `--check` | Log in, print whether each read works for this account, exit |
 | `--demo` | Simulated data |
 
 ## Run it on the Jetson (always on, over Tailscale)
@@ -85,6 +98,8 @@ static `192.168.137.50`). Only the Jetson can reach it.
 
 Update: copy the new files and re-run the script. Change the password:
 `sudo RESET_PASSWORD=1 ./deploy/install-jetson.sh`. Logs: `journalctl -u xeon-bmc -f`.
+Troubleshoot the account without printing the password:
+`sudo python3 /opt/xeon-bmc/xeon_bmc.py --host 192.168.137.50 --user dashboard --password-file /etc/xeon-bmc/bmc-password --check`
 
 ### From WSL on Windows
 
@@ -106,8 +121,9 @@ Windows browser.
 ## Known limits
 
 - **Power draw** needs a PMBus server PSU. With a normal ATX PSU it shows "n/a".
-- **POST code** uses Supermicro's Redfish `Managers/1/Snooping` endpoint. Some
-  firmware or license levels don't expose it; the card says so.
+- **POST code** uses Supermicro's Redfish `Managers/1/Snooping` endpoint, which needs
+  the paid DCMS/OOB license on this board. With the default IPMI source the card says so.
+- **Redfish** in general is license-gated here (see Data sources).
 - The boot-stage hint is approximate. Check the board manual's POST code table.
 
 ## License

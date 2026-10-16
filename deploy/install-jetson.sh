@@ -6,6 +6,7 @@
 # - copies the app to /opt/xeon-bmc
 # - asks for the read-only BMC user's password once (input hidden) and stores it
 #   root-only in /etc/xeon-bmc/bmc-password. Re-run with RESET_PASSWORD=1 to change it.
+# - installs ipmitool if missing (the default data source; Redfish needs a license)
 # - installs and starts the xeon-bmc systemd service (127.0.0.1:8765)
 # - publishes it to the tailnet only with `tailscale serve` on HTTPS port 8443
 #   (port 443 is left alone; T3 Code uses it). Never Funnel.
@@ -31,9 +32,15 @@ if [ -z "$TS_NAME" ]; then
   exit 1
 fi
 
+if ! command -v ipmitool >/dev/null; then
+  echo "==> Installing ipmitool"
+  apt-get install -y ipmitool
+fi
+
 echo "==> Installing app to $APP_DIR"
 install -d -m 755 "$APP_DIR"
-install -m 644 "$SRC_DIR/xeon_bmc.py" "$SRC_DIR/index.html" "$APP_DIR/"
+install -m 644 "$SRC_DIR/xeon_bmc.py" "$SRC_DIR/ipmi_source.py" "$SRC_DIR/index.html" \
+  "$SRC_DIR/host_info.json" "$APP_DIR/"
 
 echo "==> Writing $CONF_DIR/config"
 install -d -m 700 "$CONF_DIR"

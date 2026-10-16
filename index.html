@@ -482,7 +482,7 @@ function renderAll(s) {
   // POST
   const post = s.post || {};
   $("post-code").textContent = post.code || (p === "Off" ? "OFF" : "—");
-  let stage = post.stage || (post.available ? "No code reported" : "Not available from this BMC");
+  let stage = post.stage || (post.available ? "No code reported" : (post.note || "Not available from this BMC"));
   if (post.code === "0x00" && p === "On") stage = "Booted: handed off to the operating system";
   $("post-stage").textContent = stage;
   $("post-note").textContent = post.code ? "Stage is an approximate hint. Check the board manual's POST code table for exact meanings." : "";
@@ -550,6 +550,7 @@ function renderAll(s) {
           const kindName = { dram: "DRAM", pmem: "Optane PMem", empty: "Empty", fault: "Fault / mapped out" }[d.kind];
           tt.appendChild(el("div", { class: "tt-val" }, d.gib ? `${d.gib} GB ${kindName}` : kindName));
           if (d.speed) tt.appendChild(el("div", { class: "tt-name" }, `${d.speed} MT/s`));
+          if (d.temp != null) tt.appendChild(el("div", { class: "tt-name" }, `${Math.round(d.temp)}°C`));
           if (d.part) tt.appendChild(el("div", { class: "tt-name" }, d.part));
           tt.style.display = "block";
           const r = cell.getBoundingClientRect(), pr = $("mem-card").getBoundingClientRect();
