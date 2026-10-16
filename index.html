@@ -1,0 +1,696 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Xeon BMC</title>
+<style>
+  :root {
+    color-scheme: light;
+    --page: #f9f9f7;
+    --surface-1: #fcfcfb;
+    --surface-2: #f3f2ee;
+    --text-primary: #0b0b0b;
+    --text-secondary: #52514e;
+    --text-muted: #898781;
+    --grid: #e1e0d9;
+    --axis: #c3c2b7;
+    --border: rgba(11,11,11,0.10);
+    --series-1: #2a78d6;   /* CPU1 / DRAM */
+    --series-2: #eb6834;   /* CPU2 / Optane */
+    --seq-track: #cde2fb;
+    --good: #0ca30c;
+    --warning: #fab219;
+    --serious: #ec835a;
+    --critical: #d03b3b;
+    --good-text: #006300;
+  }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --page: #0d0d0d;
+    --surface-1: #1a1a19;
+    --surface-2: #232321;
+    --text-primary: #f0efec;
+    --text-secondary: #c3c2b7;
+    --text-muted: #898781;
+    --grid: #2c2c2a;
+    --axis: #383835;
+    --border: rgba(255,255,255,0.10);
+    --series-1: #3987e5;
+    --series-2: #d95926;
+    --seq-track: #184f95;
+    --good-text: #0ca30c;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body {
+    background: var(--page);
+    color: var(--text-primary);
+    font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+    padding: 14px 24px 8px;
+    min-height: 100vh;
+  }
+  header {
+    display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
+    margin-bottom: 16px;
+  }
+  .brand { display: flex; flex-direction: column; }
+  .brand h1 { font-size: 22px; font-weight: 650; margin: 0; letter-spacing: 0.2px; }
+  .brand .sub { color: var(--text-secondary); font-size: 13px; }
+  .spacer { flex: 1; }
+  .badge {
+    display: inline-flex; align-items: center; gap: 8px;
+    border: 1px solid var(--border); border-radius: 999px;
+    padding: 4px 12px; font-size: 12px; font-weight: 600;
+    color: var(--text-secondary); background: var(--surface-1);
+  }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-muted); }
+  .dot.live { background: var(--good); animation: pulse 1.6s ease-in-out infinite; }
+  .dot.bad { background: var(--critical); }
+  @keyframes pulse { 50% { opacity: 0.35; } }
+  .clock { font-variant-numeric: tabular-nums; font-size: 20px; font-weight: 600; }
+  button.theme {
+    font: inherit; font-size: 12px; color: var(--text-secondary);
+    background: var(--surface-1); border: 1px solid var(--border);
+    border-radius: 8px; padding: 6px 10px; cursor: pointer;
+  }
+  .grid {
+    display: grid; gap: 16px;
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+  }
+  .card {
+    background: var(--surface-1); border: 1px solid var(--border);
+    border-radius: 14px; padding: 16px 18px; min-width: 0;
+  }
+  .card h2 {
+    font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.8px;
+    color: var(--text-muted); margin: 0 0 10px;
+  }
+  .span-3 { grid-column: span 3; } .span-4 { grid-column: span 4; }
+  .span-5 { grid-column: span 5; } .span-6 { grid-column: span 6; }
+  .span-7 { grid-column: span 7; } .span-8 { grid-column: span 8; }
+  .span-12 { grid-column: span 12; }
+  @media (max-width: 1100px) {
+    .span-3, .span-4, .span-5, .span-6, .span-7, .span-8 { grid-column: span 12; }
+  }
+  .hero { font-size: 64px; font-weight: 650; line-height: 1; letter-spacing: -1px; }
+  .hero-sub { color: var(--text-secondary); margin-top: 8px; font-size: 15px; }
+  .status {
+    display: inline-flex; align-items: center; gap: 8px;
+    font-weight: 600; font-size: 15px;
+  }
+  .status svg { width: 18px; height: 18px; flex: none; }
+  .big-state { font-size: 40px; font-weight: 650; line-height: 1.05; }
+  .kv { display: grid; grid-template-columns: auto 1fr; gap: 4px 14px; margin-top: 12px; font-size: 13px; }
+  .kv dt { color: var(--text-muted); }
+  .kv dd { margin: 0; color: var(--text-secondary); overflow-wrap: anywhere; }
+  .stat-value { font-size: 40px; font-weight: 650; line-height: 1; }
+  .stat-unit { font-size: 16px; color: var(--text-secondary); font-weight: 500; margin-left: 4px; }
+  .muted { color: var(--text-muted); }
+  /* CPU cards */
+  .cpu-row { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  .cpu { background: var(--surface-2); border-radius: 10px; padding: 14px; min-width: 0; }
+  .cpu .label { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+  .key-line { width: 14px; height: 0; border-top: 2px solid; border-radius: 2px; flex: none; }
+  .cpu .model { color: var(--text-secondary); font-size: 12px; margin-top: 2px; overflow-wrap: anywhere; }
+  .cpu .temp { font-size: 44px; font-weight: 650; margin-top: 10px; line-height: 1; }
+  .meter { height: 8px; border-radius: 4px; background: var(--seq-track); margin-top: 10px; overflow: hidden; }
+  .meter > div { height: 100%; border-radius: 4px; background: var(--series-1); transition: width .6s; }
+  .cpu .meta { color: var(--text-muted); font-size: 12px; margin-top: 8px; }
+  /* DIMM map */
+  .dimm-cpu { display: grid; grid-template-columns: 34px 1fr; align-items: center; gap: 10px; margin-bottom: 10px; }
+  .dimm-cpu .cpu-name { font-weight: 600; color: var(--text-secondary); }
+  .dimm-row { display: grid; grid-template-columns: repeat(4, 1fr) 10px repeat(4, 1fr); gap: 4px; }
+  .dimm {
+    height: 52px; border-radius: 6px; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; font-size: 11px; font-weight: 600;
+    cursor: default; border: 1px solid transparent; outline: none;
+  }
+  .dimm .sz { font-size: 13px; }
+  .dimm.dram { background: var(--series-1); color: #fff; }
+  .dimm.pmem { background: var(--series-2); color: #fff; }
+  .dimm.empty { background: transparent; border: 1px dashed var(--axis); color: var(--text-muted); }
+  .dimm.fault { background: transparent; border: 2px solid var(--critical); color: var(--critical); }
+  .dimm:hover, .dimm:focus-visible { filter: brightness(1.15); box-shadow: 0 0 0 2px var(--text-primary); }
+  .imc-gap { }
+  .legend { display: flex; gap: 16px; flex-wrap: wrap; font-size: 12px; color: var(--text-secondary); margin-top: 6px; }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .sw { width: 12px; height: 12px; border-radius: 3px; display: inline-block; }
+  .sw.empty { border: 1px dashed var(--axis); }
+  .sw.fault { border: 2px solid var(--critical); }
+  /* charts */
+  .chart-wrap { position: relative; }
+  svg.chart { width: 100%; display: block; overflow: visible; }
+  .tick { fill: var(--text-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+  .end-label { fill: var(--text-primary); font-size: 12px; font-weight: 600; }
+  .tooltip {
+    position: absolute; pointer-events: none; z-index: 5;
+    background: var(--surface-1); border: 1px solid var(--border); border-radius: 8px;
+    padding: 8px 10px; font-size: 12px; box-shadow: 0 6px 20px rgba(0,0,0,.25);
+    min-width: 120px; display: none;
+  }
+  .tooltip .tt-title { color: var(--text-muted); margin-bottom: 4px; }
+  .tooltip .tt-row { display: flex; align-items: center; gap: 8px; }
+  .tooltip .tt-val { font-weight: 650; color: var(--text-primary); }
+  .tooltip .tt-name { color: var(--text-secondary); }
+  /* fan bars */
+  .fan-row { display: grid; grid-template-columns: 54px 1fr; align-items: center; gap: 10px; height: 30px; }
+  .fan-name { color: var(--text-secondary); font-size: 12px; font-weight: 600; }
+  .fan-track { position: relative; height: 18px; }
+  .fan-bar { height: 18px; background: var(--series-1); border-radius: 0 4px 4px 0; transition: width .6s; min-width: 2px; }
+  .fan-val { position: absolute; top: 0; line-height: 18px; font-size: 12px; color: var(--text-primary);
+             font-variant-numeric: tabular-nums; white-space: nowrap; padding-left: 6px; }
+  .fan-row:hover .fan-bar { filter: brightness(1.15); }
+  /* temps list + events */
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  td { padding: 6px 0; border-bottom: 1px solid var(--grid); }
+  td.num { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
+  .events li {
+    list-style: none; display: grid; grid-template-columns: 128px 104px 1fr;
+    gap: 10px; padding: 5px 0; border-bottom: 1px solid var(--grid); font-size: 13px; align-items: center;
+  }
+  .events { margin: 0; padding: 0; }
+  .events .when { color: var(--text-muted); font-variant-numeric: tabular-nums; }
+  .events .msg { color: var(--text-secondary); overflow-wrap: anywhere; }
+  .error-banner {
+    display: none; margin-bottom: 14px; padding: 10px 14px; border-radius: 10px;
+    border: 1px solid var(--critical); color: var(--text-primary); background: var(--surface-1);
+  }
+  .stale { opacity: 0.55; transition: opacity .3s; }
+  @media (max-width: 700px) {
+    .events li { grid-template-columns: 1fr auto; }
+    .events .msg { grid-column: 1 / -1; }
+    .cpu-row { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <h1 id="title">Xeon BMC</h1>
+    <div class="sub" id="subtitle">Supermicro BMC dashboard</div>
+  </div>
+  <span class="badge" id="mode-badge"><span class="dot" id="mode-dot"></span><span id="mode-text">Connecting</span></span>
+  <span class="badge" id="bmc-badge">BMC —</span>
+  <div class="spacer"></div>
+  <div class="clock" id="clock">--:--:--</div>
+  <button class="theme" id="theme-btn" type="button">Light mode</button>
+</header>
+
+<div class="error-banner" id="error-banner" role="alert"></div>
+
+<main class="grid" id="main">
+  <!-- Row 1 -->
+  <section class="card span-3" aria-labelledby="h-power">
+    <h2 id="h-power">Power</h2>
+    <div class="big-state" id="power-state">—</div>
+    <div style="margin-top:10px" id="health-status"></div>
+    <dl class="kv">
+      <dt>Board</dt><dd id="board">—</dd>
+      <dt>BIOS</dt><dd id="bios">—</dd>
+      <dt>Boot</dt><dd id="boot-progress">—</dd>
+    </dl>
+  </section>
+
+  <section class="card span-5" aria-labelledby="h-post">
+    <h2 id="h-post">POST code</h2>
+    <div class="hero" id="post-code">—</div>
+    <div class="hero-sub" id="post-stage">Waiting for data</div>
+    <div class="hero-sub muted" id="post-note" style="font-size:12px"></div>
+  </section>
+
+  <section class="card span-4" aria-labelledby="h-watts">
+    <h2 id="h-watts">Power draw</h2>
+    <div><span class="stat-value" id="watts">—</span><span class="stat-unit" id="watts-unit">W</span></div>
+    <div class="chart-wrap" id="watts-wrap" style="margin-top:12px">
+      <svg class="chart" id="watts-chart" height="70" role="img" aria-label="Power draw, last 10 minutes"></svg>
+      <div class="tooltip" id="watts-tt"></div>
+    </div>
+  </section>
+
+  <!-- Row 2 -->
+  <section class="card span-6" aria-labelledby="h-cpu">
+    <h2 id="h-cpu">Processors</h2>
+    <div class="cpu-row" id="cpus"></div>
+  </section>
+
+  <section class="card span-6" aria-labelledby="h-mem" id="mem-card" style="position:relative">
+    <h2 id="h-mem">Memory map <span class="muted" id="mem-total" style="text-transform:none;letter-spacing:0;font-weight:500"></span></h2>
+    <div id="dimm-map"></div>
+    <div class="legend">
+      <span><i class="sw" style="background:var(--series-1)"></i>DRAM</span>
+      <span><i class="sw" style="background:var(--series-2)"></i>Optane PMem</span>
+      <span><i class="sw empty"></i>Empty</span>
+      <span><i class="sw fault"></i>Fault / mapped out</span>
+    </div>
+    <div class="tooltip" id="dimm-tt"></div>
+  </section>
+
+  <!-- Row 3 -->
+  <section class="card span-7" aria-labelledby="h-temp">
+    <h2 id="h-temp">CPU temperature, last 10 min</h2>
+    <div class="legend" style="margin:0 0 6px">
+      <span><i class="key-line" style="border-color:var(--series-1)"></i>CPU1</span>
+      <span><i class="key-line" style="border-color:var(--series-2)"></i>CPU2</span>
+    </div>
+    <div class="chart-wrap" id="temp-wrap">
+      <svg class="chart" id="temp-chart" height="190" role="img" aria-label="CPU temperatures over the last 10 minutes"></svg>
+      <div class="tooltip" id="temp-tt"></div>
+    </div>
+  </section>
+
+  <section class="card span-5" aria-labelledby="h-fans">
+    <h2 id="h-fans">Fans (RPM)</h2>
+    <div id="fans"></div>
+  </section>
+
+  <!-- Row 4 -->
+  <section class="card span-4" aria-labelledby="h-sensors">
+    <h2 id="h-sensors">Other sensors</h2>
+    <table><tbody id="sensors"></tbody></table>
+  </section>
+
+  <section class="card span-8" aria-labelledby="h-events">
+    <h2 id="h-events">BMC event log</h2>
+    <ul class="events" id="events"></ul>
+  </section>
+</main>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const NS = "http://www.w3.org/2000/svg";
+function el(tag, attrs = {}, text) {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+  if (text != null) n.textContent = text;
+  return n;
+}
+function sv(tag, attrs = {}, text) {
+  const n = document.createElementNS(NS, tag);
+  for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+  if (text != null) n.textContent = text;
+  return n;
+}
+const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+
+/* ---------- theme ---------- */
+function applyTheme(t) {
+  document.documentElement.setAttribute("data-theme", t);
+  $("theme-btn").textContent = t === "dark" ? "Light mode" : "Dark mode";
+  try { localStorage.setItem("bmc-theme", t); } catch (e) {}
+  if (lastState) render(lastState);
+}
+let lastState = null;
+try { const saved = localStorage.getItem("bmc-theme"); if (saved) document.documentElement.setAttribute("data-theme", saved); } catch (e) {}
+$("theme-btn").textContent = document.documentElement.getAttribute("data-theme") === "dark" ? "Light mode" : "Dark mode";
+$("theme-btn").addEventListener("click", () =>
+  applyTheme(document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark"));
+
+/* ---------- clock ---------- */
+setInterval(() => { $("clock").textContent = new Date().toLocaleTimeString([], { hour12: false }); }, 250);
+
+/* ---------- status pill (icon + label, never color alone) ---------- */
+const ICONS = {
+  good: "M5 10.5l3 3 7-7",
+  warning: "M10 6v5M10 14v.5",
+  critical: "M6.5 6.5l7 7M13.5 6.5l-7 7",
+  neutral: "M6 10h8",
+};
+function statusPill(kind, label) {
+  const colors = { good: "--good", warning: "--warning", critical: "--critical", neutral: "--text-muted" };
+  const wrap = el("span", { class: "status" });
+  const svg = sv("svg", { viewBox: "0 0 20 20", "aria-hidden": "true" });
+  svg.appendChild(sv("circle", { cx: 10, cy: 10, r: 9, fill: css(colors[kind]) }));
+  svg.appendChild(sv("path", { d: ICONS[kind], stroke: kind === "warning" ? "#0b0b0b" : "#fff",
+    "stroke-width": 2.2, fill: "none", "stroke-linecap": "round", "stroke-linejoin": "round" }));
+  wrap.append(svg, el("span", {}, label));
+  return wrap;
+}
+function healthKind(h) {
+  if (!h) return "neutral";
+  const s = String(h).toLowerCase();
+  if (s === "ok") return "good";
+  if (s.startsWith("warn")) return "warning";
+  return "critical";
+}
+function sevKind(s) {
+  const v = String(s || "").toLowerCase();
+  if (v === "ok" || v.includes("info")) return "good";
+  if (v.includes("warn")) return "warning";
+  if (v.includes("crit") || v.includes("err")) return "critical";
+  return "neutral";
+}
+
+/* ---------- line chart with crosshair tooltip ---------- */
+const hover = {};  // svgId -> last pointer x, so the readout survives the 1 s re-render
+function lineChart(svgId, ttId, wrapId, series, opts) {
+  const svg = $(svgId), tt = $(ttId), wrap = $(wrapId);
+  svg.replaceChildren();
+  const W = svg.clientWidth || 600, H = +svg.getAttribute("height");
+  const pad = { l: opts.axis ? 34 : 2, r: opts.endLabels ? 64 : 4, t: 8, b: opts.axis ? 22 : 4 };
+  const t = opts.t;
+  const valid = series.flatMap(s => s.values.filter(v => v != null));
+  if (t.length < 2 || !valid.length) {
+    svg.appendChild(sv("text", { x: 4, y: H / 2, class: "tick" }, "Collecting data…"));
+    return;
+  }
+  let lo = Math.min(...valid), hi = Math.max(...valid);
+  if (opts.floor != null) lo = Math.min(lo, opts.floor);
+  if (opts.ceil != null) hi = Math.max(hi, opts.ceil);
+  const step = opts.step || 10;
+  lo = Math.floor(lo / step) * step; hi = Math.ceil(hi / step) * step;
+  if (hi === lo) hi = lo + step;
+  const t0 = t[0], t1 = t[t.length - 1];
+  const x = (v) => pad.l + (W - pad.l - pad.r) * ((v - t0) / Math.max(1, t1 - t0));
+  const y = (v) => pad.t + (H - pad.t - pad.b) * (1 - (v - lo) / (hi - lo));
+  if (opts.axis) {
+    for (let v = lo; v <= hi; v += step) {
+      svg.appendChild(sv("line", { x1: pad.l, x2: W - pad.r, y1: y(v), y2: y(v),
+        stroke: v === lo ? css("--axis") : css("--grid"), "stroke-width": 1 }));
+      svg.appendChild(sv("text", { x: pad.l - 6, y: y(v) + 4, "text-anchor": "end", class: "tick" }, v + "°"));
+    }
+    svg.appendChild(sv("text", { x: pad.l, y: H - 4, class: "tick" },
+      Math.round((t1 - t0) / 60) > 0 ? `-${Math.round((t1 - t0) / 60)} min` : `-${Math.round(t1 - t0)} s`));
+    svg.appendChild(sv("text", { x: W - pad.r, y: H - 4, "text-anchor": "end", class: "tick" }, "now"));
+  }
+  series.forEach(s => {
+    let d = "", pen = false;
+    s.values.forEach((v, i) => {
+      if (v == null) { pen = false; return; }
+      d += (pen ? "L" : "M") + x(t[i]).toFixed(1) + "," + y(v).toFixed(1);
+      pen = true;
+    });
+    if (opts.area && s.values.length) {
+      const first = s.values.findIndex(v => v != null);
+      const area = d + `L${x(t[t.length - 1]).toFixed(1)},${y(lo)}L${x(t[first]).toFixed(1)},${y(lo)}Z`;
+      svg.appendChild(sv("path", { d: area, fill: css(s.color), "fill-opacity": 0.10, stroke: "none" }));
+    }
+    svg.appendChild(sv("path", { d, fill: "none", stroke: css(s.color), "stroke-width": 2,
+      "stroke-linejoin": "round", "stroke-linecap": "round" }));
+    const li = s.values.map((v, i) => v != null ? i : -1).filter(i => i >= 0).pop();
+    if (li != null) {
+      svg.appendChild(sv("circle", { cx: x(t[li]), cy: y(s.values[li]), r: 4,
+        fill: css(s.color), stroke: css("--surface-1"), "stroke-width": 2 }));
+      if (opts.endLabels) s._end = { y: y(s.values[li]), v: s.values[li] };
+    }
+  });
+  if (opts.endLabels) {
+    const ends = series.filter(s => s._end).sort((a, b) => a._end.y - b._end.y);
+    for (let i = 1; i < ends.length; i++)  // keep labels from colliding; leader line shows the link
+      if (ends[i]._end.y - ends[i - 1]._end.y < 16) ends[i]._ly = ends[i - 1]._ly != null ? ends[i - 1]._ly + 16 : ends[i - 1]._end.y + 16;
+    ends.forEach(s => {
+      const ly = s._ly != null ? s._ly : s._end.y;
+      const ex = W - pad.r;
+      if (s._ly != null) svg.appendChild(sv("line", { x1: ex + 4, y1: s._end.y, x2: ex + 10, y2: ly,
+        stroke: css("--axis"), "stroke-width": 1 }));
+      svg.appendChild(sv("text", { x: ex + 12, y: ly + 4, class: "end-label" },
+        `${s.name} ${Math.round(s._end.v)}${opts.unit}`));
+    });
+  }
+  // crosshair + tooltip
+  const cross = sv("line", { y1: pad.t, y2: H - pad.b, stroke: css("--axis"), "stroke-width": 1, visibility: "hidden" });
+  svg.appendChild(cross);
+  const hit = sv("rect", { x: pad.l, y: 0, width: Math.max(0, W - pad.l - pad.r), height: H, fill: "transparent", tabindex: 0 });
+  svg.appendChild(hit);
+  const show = (px) => {
+    let best = 0, bd = Infinity;
+    t.forEach((tv, i) => { const dd = Math.abs(x(tv) - px); if (dd < bd) { bd = dd; best = i; } });
+    cross.setAttribute("x1", x(t[best])); cross.setAttribute("x2", x(t[best]));
+    cross.setAttribute("visibility", "visible");
+    tt.replaceChildren(el("div", { class: "tt-title" }, new Date(t[best] * 1000).toLocaleTimeString([], { hour12: false })));
+    series.forEach(s => {
+      const row = el("div", { class: "tt-row" });
+      const key = el("i", { class: "key-line" }); key.style.borderColor = css(s.color);
+      const v = s.values[best];
+      row.append(key, el("span", { class: "tt-val" }, v == null ? "—" : `${Math.round(v)}${opts.unit}`),
+        el("span", { class: "tt-name" }, s.name));
+      tt.appendChild(row);
+    });
+    tt.style.display = "block";
+    const left = Math.min(x(t[best]) + 12, wrap.clientWidth - tt.offsetWidth - 4);
+    tt.style.left = left + "px"; tt.style.top = "4px";
+  };
+  hit.addEventListener("pointermove", (e) => { hover[svgId] = e.offsetX; show(e.offsetX); });
+  hit.addEventListener("pointerleave", () => { delete hover[svgId]; tt.style.display = "none"; cross.setAttribute("visibility", "hidden"); });
+  if (hover[svgId] != null) show(hover[svgId]);
+  hit.addEventListener("focus", () => show(x(t[t.length - 1])));
+  hit.addEventListener("blur", () => { tt.style.display = "none"; cross.setAttribute("visibility", "hidden"); });
+}
+
+/* ---------- render ---------- */
+function fmtModel(m) {
+  return (m || "").replace(/\(R\)|\(TM\)/g, "").replace(/\s+CPU\s+@.*$/, "").replace(/\s+/g, " ").trim() || "—";
+}
+function render(s) {
+  lastState = s;
+  const sys = s.system || {}, bmc = s.bmc || {};
+  // header
+  $("title").textContent = "Xeon BMC";
+  $("subtitle").textContent = [sys.hostname, [sys.manufacturer, sys.model].filter(Boolean).join(" ")]
+    .filter(Boolean).join(" · ") || "Supermicro BMC dashboard";
+  const live = bmc.reachable;
+  $("mode-dot").className = "dot " + (live ? "live" : "bad");
+  $("mode-text").textContent = s.mode === "browser-demo" ? "Demo (in browser)"
+    : s.mode === "demo" ? "Demo data" : (live ? "Live" : "Offline");
+  $("bmc-badge").textContent = `BMC ${bmc.host || "—"}${bmc.firmware ? " · fw " + bmc.firmware : ""}`;
+  const banner = $("error-banner");
+  if (!live && bmc.error) { banner.style.display = "block"; banner.textContent = "Can't reach the BMC: " + bmc.error; }
+  else banner.style.display = "none";
+  $("main").classList.toggle("stale", !live);
+
+  // power + health
+  const p = sys.power || "—";
+  $("power-state").textContent = p === "On" ? "Running" : (p === "Off" ? "Powered off" : p);
+  $("health-status").replaceChildren(statusPill(healthKind(sys.health), sys.health ? `Health ${sys.health}` : "Health unknown"));
+  $("board").textContent = [sys.manufacturer, sys.model].filter(Boolean).join(" ") || "—";
+  $("bios").textContent = sys.bios || "—";
+  $("boot-progress").textContent = sys.boot_progress ? sys.boot_progress.replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2").replace(/([a-z])([A-Z])/g, "$1 $2") : "—";
+
+  // POST
+  const post = s.post || {};
+  $("post-code").textContent = post.code || (p === "Off" ? "OFF" : "—");
+  let stage = post.stage || (post.available ? "No code reported" : "Not available from this BMC");
+  if (post.code === "0x00" && p === "On") stage = "Booted: handed off to the operating system";
+  $("post-stage").textContent = stage;
+  $("post-note").textContent = post.code ? "Stage is an approximate hint. Check the board manual's POST code table for exact meanings." : "";
+
+  // watts
+  const pw = s.power || {};
+  $("watts").textContent = pw.available ? Math.round(pw.watts) : "n/a";
+  $("watts-unit").style.display = pw.available ? "" : "none";
+  const h = s.history || { t: [] };
+  if (pw.available) {
+    lineChart("watts-chart", "watts-tt", "watts-wrap",
+      [{ name: "Power", color: "--series-1", values: h.watts }],
+      { t: h.t, unit: " W", step: 50, floor: 0, area: true });
+  } else {
+    const svg = $("watts-chart"); svg.replaceChildren(sv("text", { x: 2, y: 24, class: "tick" },
+      "Your PSU doesn't report power to the BMC (needs a PMBus server PSU)."));
+  }
+
+  // CPUs
+  const temps = s.temps || [];
+  const cpuTemp = (i) => { const t = temps.find(t => (t.name || "").replace(/\s/g, "").toLowerCase().startsWith(`cpu${i}`)); return t; };
+  const cpuBox = $("cpus"); cpuBox.replaceChildren();
+  const cpus = (s.cpus && s.cpus.length) ? s.cpus : [{ socket: "CPU1" }, { socket: "CPU2" }];
+  cpus.slice(0, 2).forEach((c, i) => {
+    const t = cpuTemp(i + 1);
+    const box = el("div", { class: "cpu" });
+    const lab = el("div", { class: "label" });
+    const key = el("i", { class: "key-line" }); key.style.borderColor = css(i ? "--series-2" : "--series-1");
+    lab.append(key, el("span", {}, `CPU${i + 1}`));
+    box.append(lab, el("div", { class: "model" }, fmtModel(c.model)));
+    box.append(el("div", { class: "temp" }, t ? `${Math.round(t.c)}°C` : "—"));
+    const meter = el("div", { class: "meter" }); const fill = el("div");
+    const crit = (t && t.crit) || 90;
+    const frac = t ? Math.max(0, Math.min(1, t.c / crit)) : 0;
+    fill.style.width = (frac * 100).toFixed(1) + "%";
+    fill.style.background = t && t.warn && t.c >= t.warn ? css("--critical") : (frac > 0.8 ? css("--warning") : css("--series-1"));
+    meter.appendChild(fill); box.appendChild(meter);
+    const meta = [c.cores ? `${c.cores} cores / ${c.threads} threads` : null,
+                  c.max_mhz ? `up to ${(c.max_mhz / 1000).toFixed(1)} GHz` : null,
+                  t && t.crit ? `limit ${t.crit}°C` : null].filter(Boolean).join(" · ");
+    box.appendChild(el("div", { class: "meta" }, meta || "—"));
+    cpuBox.appendChild(box);
+  });
+
+  // DIMM map
+  const mem = s.memory || {}; const map = $("dimm-map"); map.replaceChildren();
+  const slots = mem.slots || [];
+  const dram = slots.filter(x => x.kind === "dram").reduce((a, b) => a + (b.gib || 0), 0);
+  const pm = slots.filter(x => x.kind === "pmem").reduce((a, b) => a + (b.gib || 0), 0);
+  $("mem-total").textContent = slots.length ? `· ${dram} GB DRAM${pm ? ` + ${pm} GB Optane` : ""}` : "";
+  const tt = $("dimm-tt");
+  ["P1", "P2"].forEach(cpu => {
+    const row = el("div", { class: "dimm-cpu" });
+    row.appendChild(el("div", { class: "cpu-name" }, cpu));
+    const grid = el("div", { class: "dimm-row" });
+    const mine = slots.filter(x => x.cpu === cpu);
+    (mine.length ? mine : ["A1","A2","B1","C1","D1","D2","E1","F1"].map(sl => ({ cpu, slot: sl, kind: "empty" })))
+      .forEach((d, i) => {
+        if (i === 4) grid.appendChild(el("div", { class: "imc-gap" }));
+        const cell = el("div", { class: "dimm " + d.kind, tabindex: 0, role: "img",
+          "aria-label": `${cpu}-DIMM${d.slot}: ${d.kind}${d.gib ? " " + d.gib + " GB" : ""}` });
+        cell.append(el("span", {}, d.slot), el("span", { class: "sz" }, d.gib ? `${d.gib}G` : (d.kind === "fault" ? "!" : "")));
+        const showTip = () => {
+          tt.replaceChildren(el("div", { class: "tt-title" }, `${cpu}-DIMM${d.slot}`));
+          const kindName = { dram: "DRAM", pmem: "Optane PMem", empty: "Empty", fault: "Fault / mapped out" }[d.kind];
+          tt.appendChild(el("div", { class: "tt-val" }, d.gib ? `${d.gib} GB ${kindName}` : kindName));
+          if (d.speed) tt.appendChild(el("div", { class: "tt-name" }, `${d.speed} MT/s`));
+          if (d.part) tt.appendChild(el("div", { class: "tt-name" }, d.part));
+          tt.style.display = "block";
+          const r = cell.getBoundingClientRect(), pr = $("mem-card").getBoundingClientRect();
+          tt.style.left = Math.max(8, Math.min(r.left - pr.left, pr.width - tt.offsetWidth - 8)) + "px";
+          tt.style.top = (r.bottom - pr.top + 6) + "px";
+        };
+        cell.addEventListener("pointerenter", showTip); cell.addEventListener("focus", showTip);
+        const hide = () => { tt.style.display = "none"; };
+        cell.addEventListener("pointerleave", hide); cell.addEventListener("blur", hide);
+        grid.appendChild(cell);
+      });
+    row.appendChild(grid); map.appendChild(row);
+  });
+
+  // temp chart
+  lineChart("temp-chart", "temp-tt", "temp-wrap",
+    [{ name: "CPU1", color: "--series-1", values: h.cpu1 || [] },
+     { name: "CPU2", color: "--series-2", values: h.cpu2 || [] }],
+    { t: h.t || [], unit: "°", step: 10, floor: 20, ceil: 70, axis: true, endLabels: true });
+
+  // fans
+  const fans = s.fans || []; const fbox = $("fans"); fbox.replaceChildren();
+  const maxRpm = Math.max(2000, ...fans.map(f => f.rpm || 0));
+  if (!fans.length) fbox.appendChild(el("div", { class: "muted" }, "No fan readings"));
+  fans.forEach(f => {
+    const row = el("div", { class: "fan-row", title: `${f.name}: ${f.rpm} RPM` });
+    row.appendChild(el("div", { class: "fan-name" }, f.name));
+    const track = el("div", { class: "fan-track" });
+    const pct = Math.max(0.5, (f.rpm / maxRpm) * 82);
+    const bar = el("div", { class: "fan-bar" }); bar.style.width = pct + "%";
+    const val = el("div", { class: "fan-val" }, `${Math.round(f.rpm).toLocaleString()}`);
+    val.style.left = pct + "%";
+    track.append(bar, val);
+    row.appendChild(track);
+    fbox.appendChild(row);
+  });
+
+  // other sensors
+  const sb = $("sensors"); sb.replaceChildren();
+  temps.filter(t => !/^cpu\s*[12]/i.test(t.name || "")).slice(0, 8).forEach(t => {
+    const tr = el("tr");
+    tr.append(el("td", {}, t.name), el("td", { class: "num" }, `${Math.round(t.c)}°C`));
+    sb.appendChild(tr);
+  });
+  if (!sb.children.length) sb.appendChild(el("tr")).appendChild(el("td", { class: "muted" }, "No other sensors"));
+
+  // events
+  const ev = $("events"); ev.replaceChildren();
+  (s.events || []).slice(0, 6).forEach(e => {
+    const li = el("li");
+    const when = (e.time || "").replace("T", " ").replace(/\+.*$|Z$/, "").slice(5, 19);
+    li.append(el("span", { class: "when" }, when || "—"),
+      statusPill(sevKind(e.severity), e.severity || "Info"),
+      el("span", { class: "msg" }, e.message));
+    ev.appendChild(li);
+  });
+  if (!ev.children.length) ev.appendChild(el("li", { class: "muted" }, "No events"));
+}
+
+/* ---------- browser-only demo (GitHub Pages, or ?demo in the URL) ---------- */
+function makeBrowserDemo() {
+  const SLOTS = ["A1","A2","B1","C1","D1","D2","E1","F1"];
+  const boot = [["0x19",2],["0x2B",2],["0xB0",3],["0xB7",3],["0xBF",2],["0x32",2],["0x4F",2],
+                ["0x60",2],["0x79",2],["0x92",3],["0xA0",2],["0xAD",2],["0x00",0]];
+  const stage = (c) => {
+    const v = parseInt(c, 16);
+    if (v === 0) return "Off or handed off to the OS";
+    if (v <= 0x0F) return "Early CPU init (SEC)";
+    if (v <= 0x2F) return "CPU / chipset init (PEI)";
+    if (v <= 0x4F) return "Post-memory init (PEI)";
+    if (v <= 0x5F) return "PEI error (often memory)";
+    if (v <= 0x8F) return "Loading drivers (DXE)";
+    if (v <= 0xAF) return "Finding boot devices (BDS)";
+    if (v <= 0xBF) return "Memory training";
+    return "Late boot";
+  };
+  const slots = [];
+  ["P1","P2"].forEach(cpu => SLOTS.forEach(sl => {
+    if (sl === "A1" || sl === "D1") slots.push({ cpu, slot: sl, kind: "dram", gib: 16, speed: 2666, part: "MTA18ASF2G72PZ-2G9E1" });
+    else if (sl === "A2" || sl === "D2") slots.push({ cpu, slot: sl, kind: "pmem", gib: 128, speed: 2666, part: "NMA1XBD128GQS" });
+    else slots.push({ cpu, slot: sl, kind: "empty" });
+  }));
+  const ts = () => new Date().toISOString().slice(0, 19);
+  const events = [
+    { time: "2026-10-12T17:20:04", severity: "OK", message: "Chassis intrusion cleared" },
+    { time: "2026-10-12T17:18:51", severity: "Warning", message: "FAN3 lower critical: going low (150 RPM)" },
+    { time: "2026-10-12T17:18:40", severity: "OK", message: "BMC firmware 01.74.19 started" },
+  ];
+  const hist = { t: [], cpu1: [], cpu2: [], watts: [] };
+  const t0 = Date.now() / 1000;
+  let idx = -1, phase = t0, c1 = 31, c2 = 31;
+  const jitter = (a) => (Math.random() * 2 - 1) * a;
+  return function tick() {
+    const now = Date.now() / 1000, el = now - phase;
+    if (idx === -1 && el > 4) { idx = 0; phase = now; events.unshift({ time: ts(), severity: "OK", message: "Power on via front panel button" }); }
+    else if (idx >= 0 && idx < boot.length - 1 && el > boot[idx][1]) {
+      idx++; phase = now;
+      if (boot[idx][0] === "0x00") events.unshift({ time: ts(), severity: "OK", message: "OS boot: Debian GNU/Linux 13 (trixie)" });
+    }
+    const on = idx >= 0, osUp = idx === boot.length - 1;
+    const load = osUp ? 0.5 + 0.5 * Math.sin((now - t0) / 25) : (on ? 0.35 : 0);
+    c1 += ((31 + (on ? 9 + 30 * load : 0)) - c1) * 0.18 + jitter(0.4);
+    c2 += ((31 + (on ? 7 + 28 * load : 0)) - c2) * 0.18 + jitter(0.4);
+    const watts = on ? Math.round(95 + 230 * load + jitter(6)) : 9;
+    const fan = (b) => on ? Math.round(b + 900 * load + jitter(25)) : 0;
+    hist.t.push(now); hist.cpu1.push(+c1.toFixed(1)); hist.cpu2.push(+c2.toFixed(1)); hist.watts.push(watts);
+    while (hist.t.length && now - hist.t[0] > 600) Object.values(hist).forEach(a => a.shift());
+    const code = on ? boot[idx][0] : null;
+    return {
+      mode: "browser-demo", ts: now,
+      bmc: { host: "demo", firmware: "01.74.19", reachable: true, error: null },
+      system: { manufacturer: "Supermicro", model: "X11DAi-N", bios: "4.7", power: on ? "On" : "Off", health: "OK",
+                hostname: "xeon", boot_progress: osUp ? "OSRunning" : (on ? "SystemHardwareInitializationComplete" : null) },
+      post: { code, stage: on ? stage(code) : "Powered off", available: true },
+      cpus: [1, 2].map(i => ({ socket: "CPU" + i, model: "Intel(R) Xeon(R) Gold 6252 CPU @ 2.10GHz",
+                               cores: 24, threads: 48, max_mhz: 3700, health: "OK" })),
+      memory: { total_gib: 64, slots },
+      temps: [
+        { name: "CPU1 Temp", c: Math.round(c1), warn: 85, crit: 90 },
+        { name: "CPU2 Temp", c: Math.round(c2), warn: 85, crit: 90 },
+        { name: "System Temp", c: Math.round(28 + 6 * load), warn: 80, crit: 85 },
+        { name: "PCH Temp", c: Math.round(41 + 8 * load), warn: 90, crit: 95 },
+        { name: "Peripheral Temp", c: Math.round(33 + 5 * load), warn: 80, crit: 85 },
+      ],
+      fans: [["FAN1",700],["FAN2",680],["FAN3",560],["FAN4",1250],["FANA",1300]].map(([n, b]) => ({ name: n, rpm: fan(b) })),
+      power: { watts, available: true },
+      events: events.slice(0, 12),
+      history: { t: [...hist.t], cpu1: [...hist.cpu1], cpu2: [...hist.cpu2], watts: [...hist.watts] },
+    };
+  };
+}
+
+/* ---------- polling ---------- */
+// Talks to the local helper (xeon_bmc.py). If no helper answers on first load
+// (e.g. GitHub Pages) or the URL has ?demo, fall back to simulated data.
+let demoTick = null, helperSeen = false;
+async function poll() {
+  if (demoTick) { render(demoTick()); return; }
+  try {
+    const r = await fetch("/api/state", { cache: "no-store" });
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    const data = await r.json();
+    helperSeen = true;
+    render(data);
+  } catch (e) {
+    if (!helperSeen) { demoTick = makeBrowserDemo(); render(demoTick()); return; }
+    $("mode-dot").className = "dot bad"; $("mode-text").textContent = "Helper stopped";
+    $("main").classList.add("stale");
+  }
+}
+if (new URLSearchParams(location.search).has("demo")) demoTick = makeBrowserDemo();
+poll(); setInterval(poll, 1000);
+window.addEventListener("resize", () => lastState && render(lastState));
+</script>
+</body>
+</html>
