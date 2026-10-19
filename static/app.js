@@ -33,6 +33,8 @@
     XB.prefs = prefs;
     const dark = prefs.theme === "dark" || (prefs.theme === "system" && !matchMedia("(prefers-color-scheme: light)").matches);
     document.documentElement.dataset.theme = dark ? "dark" : "light";
+    // Phone status bar / browser chrome follows the page color.
+    document.querySelector('meta[name="theme-color"]').content = dark ? "#0b0c0c" : "#f4f3ef";
     TABS.forEach(t => {
       const active = t === prefs.tab;
       $("tab-" + t).hidden = !active;
@@ -250,6 +252,12 @@
   function init() {
     XB.board.init($("board"), () => { if (last) XB.renderDetail(withDemoHost(last)); });
     $("detail-reset").addEventListener("click", () => XB.board.select(XB.board.selected));
+    // On a phone the details sit under the board: bring them into view after a tap.
+    $("board").addEventListener("click", (e) => {
+      if (e.target.closest(".part") && matchMedia("(max-width: 700px)").matches) {
+        document.querySelector(".detail").scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+    });
     $("settings-btn").addEventListener("click", () => { renderLinks(); $("settings").showModal(); });
     $("power-btn").addEventListener("click", () => ($("power-menu").hidden ? openPowerMenu() : closePowerMenu()));
     document.addEventListener("click", (e) => { if (!e.target.closest(".power-wrap")) closePowerMenu(); });

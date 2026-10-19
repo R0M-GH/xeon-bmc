@@ -103,6 +103,9 @@ static `192.168.137.50`). Only the Jetson can reach it.
    `/etc/xeon-bmc/bmc-password` (root only). The service runs sandboxed with
    systemd `DynamicUser` and gets the password through `LoadCredential`.
 3. Open `https://<jetson>.<tailnet>.ts.net:8443/` from any tailnet device.
+4. On a phone, add it to the home screen so it opens like an app (full screen, its own icon,
+   tabs along the bottom). iPhone: Safari, Share, Add to Home Screen. Android: Chrome menu,
+   Add to Home screen (or Install app).
 
 Update: copy the new files and re-run the script. Change the password:
 `sudo RESET_PASSWORD=1 ./deploy/install-jetson.sh`. Logs: `journalctl -u xeon-bmc -f`.

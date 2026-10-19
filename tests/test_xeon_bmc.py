@@ -167,8 +167,25 @@ class ServerTests(unittest.TestCase):
         for path in ("/static/app.js", "/static/board.js", "/static/charts.js", "/static/demo.js", "/static/details.js",
                      "/static/perf.js", "/static/style.css"):
             self.assertEqual(self.get(path)[0], 200, path)
-        for path in ("/static/../xeon_bmc.py", "/static/nope.js", "/xeon_bmc.py", "/host_info.json"):
+        for path in ("/static/../xeon_bmc.py", "/static/nope.js", "/xeon_bmc.py", "/host_info.json",
+                     "/tools/make_icons.py"):
             self.assertEqual(self.get(path)[0], 404, path)
+
+    def test_every_allowlisted_file_exists(self):
+        import web
+        for path in web.STATIC_FILES:
+            self.assertEqual(self.get(path)[0], 200, path)
+
+    def test_manifest_icons_are_served(self):
+        status, body = self.get("/static/manifest.webmanifest")
+        self.assertEqual(status, 200)
+        manifest = json.loads(body)
+        self.assertEqual(manifest["start_url"], "/")
+        for icon in manifest["icons"]:
+            self.assertEqual(self.get("/static/" + icon["src"])[0], 200, icon["src"])
+        page = self.get("/")[1]
+        for href in (b"static/icon.svg", b"static/apple-touch-icon.png", b"static/manifest.webmanifest"):
+            self.assertIn(href, page)
 
     def test_state_json(self):
         status, body = self.get("/api/state")

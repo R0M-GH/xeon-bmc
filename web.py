@@ -29,6 +29,15 @@ STATIC_FILES = {
     "/static/demo.js": ("static/demo.js", "text/javascript; charset=utf-8"),
     "/static/details.js": ("static/details.js", "text/javascript; charset=utf-8"),
     "/static/perf.js": ("static/perf.js", "text/javascript; charset=utf-8"),
+    # Icons: browser tab, iOS home screen, Android install (manifest).
+    "/favicon.ico": ("static/favicon.ico", "image/x-icon"),
+    "/static/icon.svg": ("static/icon.svg", "image/svg+xml"),
+    "/static/icon-32.png": ("static/icon-32.png", "image/png"),
+    "/static/icon-192.png": ("static/icon-192.png", "image/png"),
+    "/static/icon-512.png": ("static/icon-512.png", "image/png"),
+    "/static/apple-touch-icon.png": ("static/apple-touch-icon.png", "image/png"),
+    "/apple-touch-icon.png": ("static/apple-touch-icon.png", "image/png"),  # iOS asks here first
+    "/static/manifest.webmanifest": ("static/manifest.webmanifest", "application/manifest+json"),
 }
 SECURITY_HEADERS = {
     "Cache-Control": "no-store",

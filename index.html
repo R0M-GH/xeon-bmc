@@ -2,8 +2,17 @@
 <html lang="en" data-theme="dark">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>xeon · BMC</title>
+<link rel="icon" href="static/icon.svg" type="image/svg+xml">
+<link rel="icon" href="static/icon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="static/apple-touch-icon.png">
+<link rel="manifest" href="static/manifest.webmanifest">
+<meta name="theme-color" content="#0b0c0c">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="xeon">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="stylesheet" href="static/style.css">
 <script src="static/charts.js" defer></script>
 <script src="static/board.js" defer></script>
@@ -30,6 +39,7 @@
       <p class="menu-note" id="controls-note"></p>
     </div>
   </div>
+  <div class="pills">
   <button type="button" class="chip chip-btn" id="chip-health" title="Open the Health tab"><span id="health-text">Health</span></button>
   <a class="chip chip-btn" id="chip-bmc" href="https://192.168.137.50/" target="_blank" rel="noopener noreferrer"
      title="Open the BMC web page (remote console, fan mode). Reached through the Jetson's subnet route.">
@@ -37,21 +47,22 @@
     <svg class="ext" viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M8 4H4v12h12v-4M11 3h6v6M17 3l-8 8"/></svg>
   </a>
   <button type="button" class="chip chip-btn" id="chip-host" title="Open Performance"><span class="dot" id="host-dot"></span><span id="host-text">Host</span></button>
+  </div>
   <div class="spacer"></div>
   <div class="clock" id="clock">--:--:--</div>
-  <button class="icon-btn" id="settings-btn" type="button" aria-haspopup="dialog">
+  <button class="icon-btn" id="settings-btn" type="button" aria-haspopup="dialog" aria-label="Settings">
     <svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="10" cy="10" r="2.6"/><path d="M10 1.8v2.4M10 15.8v2.4M1.8 10h2.4M15.8 10h2.4M4.2 4.2l1.7 1.7M14.1 14.1l1.7 1.7M4.2 15.8l1.7-1.7M14.1 5.9l1.7-1.7"/></svg>
-    Settings
+    <span class="btn-label">Settings</span>
   </button>
 </header>
 
 <div class="banner" id="banner" role="alert"></div>
 
 <nav class="tabs" role="tablist" aria-label="Sections">
-  <button type="button" role="tab" id="tab-btn-board" data-tab="board" aria-controls="tab-board">Board</button>
-  <button type="button" role="tab" id="tab-btn-performance" data-tab="performance" aria-controls="tab-performance">Performance</button>
-  <button type="button" role="tab" id="tab-btn-processes" data-tab="processes" aria-controls="tab-processes">Processes</button>
-  <button type="button" role="tab" id="tab-btn-health" data-tab="health" aria-controls="tab-health">Health</button>
+  <button type="button" role="tab" id="tab-btn-board" data-tab="board" aria-controls="tab-board"><svg class="tab-ico" viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="12" height="12" rx="2"/><rect x="7.5" y="7.5" width="5" height="5" rx="1"/><path d="M8 1.5V4M12 1.5V4M8 16v2.5M12 16v2.5M1.5 8H4M1.5 12H4M16 8h2.5M16 12h2.5"/></svg>Board</button>
+  <button type="button" role="tab" id="tab-btn-performance" data-tab="performance" aria-controls="tab-performance"><svg class="tab-ico" viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2 15.5l4.5-5 3.5 3 3.5-6 4.5 4"/><path d="M2 18h16"/></svg>Performance</button>
+  <button type="button" role="tab" id="tab-btn-processes" data-tab="processes" aria-controls="tab-processes"><svg class="tab-ico" viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h14M3 10h14M3 15h9"/></svg>Processes</button>
+  <button type="button" role="tab" id="tab-btn-health" data-tab="health" aria-controls="tab-health"><svg class="tab-ico" viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M1.5 10.5h4l2-5 3.5 9 2-4h5.5"/></svg>Health</button>
 </nav>
 
 <main id="main">
@@ -68,6 +79,7 @@
         <span>cool <i class="heatbar"></i> hot</span>
         <span class="muted">ring = CPU load</span>
       </div>
+      <p class="pan-hint">Swipe the board sideways to see all of it. Tap a part for details.</p>
     </section>
     <section class="card span-4 detail" aria-labelledby="h-detail">
       <h2 id="h-detail">Details <button class="aside filters-btn icon-btn hidden" id="detail-reset" type="button" style="height:24px;font-size:11px">Overview</button></h2>

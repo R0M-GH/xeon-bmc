@@ -69,8 +69,10 @@ body {
     var(--page);
   color: var(--text-primary);
   font: 14px/1.45 var(--sans);
-  padding: 18px 26px 28px;
+  /* env(): keeps clear of the notch and home bar when launched from the home screen */
+  padding: calc(18px + env(safe-area-inset-top)) calc(26px + env(safe-area-inset-right)) 28px calc(26px + env(safe-area-inset-left));
   min-height: 100vh;
+  -webkit-tap-highlight-color: transparent;
 }
 button, input, select { font: inherit; color: inherit; }
 .mono, .num { font-family: var(--mono); font-variant-numeric: tabular-nums; }
@@ -304,6 +306,9 @@ dialog::backdrop { background: rgba(0, 0, 0, .45); backdrop-filter: blur(2px); }
 .tabs button:hover { color: var(--text-primary); }
 .tabs button[aria-selected="true"] { color: var(--text-primary); border-bottom-color: var(--series-1); }
 .tabpanel[hidden] { display: none; }
+.tab-ico { display: none; }
+.pills { display: contents; }  /* a real row only on phones */
+.pan-hint { display: none; }
 
 /* ---------- header: clickable pills + power menu ---------- */
 .chip-btn { cursor: pointer; text-decoration: none; font-family: inherit; }
@@ -411,3 +416,79 @@ table.procs td.name { width: 38%; }
 .th-btn { border: 0; background: transparent; padding: 0; cursor: pointer; font: inherit; color: inherit; text-transform: inherit; letter-spacing: inherit; }
 .th-btn:hover { color: var(--text-primary); }
 table.procs tbody tr:hover td { background: var(--surface-2); }
+
+/* ---------- phones ---------- */
+@media (max-width: 700px) {
+  body { padding: calc(10px + env(safe-area-inset-top)) calc(12px + env(safe-area-inset-right))
+         calc(84px + env(safe-area-inset-bottom)) calc(12px + env(safe-area-inset-left)); }
+
+  /* Header: name, power, settings on one line; status pills below; no clock or model. */
+  header.top { gap: 8px; margin-bottom: 12px; }
+  .brand { order: 1; margin-right: auto; }
+  .brand .sub, .clock, header.top > .spacer { display: none; }
+  .power-wrap { order: 2; }
+  #settings-btn { order: 3; width: 34px; padding: 0; justify-content: center; }
+  #settings-btn .btn-label { display: none; }
+  .pills { order: 4; display: flex; gap: 6px; flex-basis: 100%; overflow-x: auto; scrollbar-width: none; }
+  .pills::-webkit-scrollbar { display: none; }
+  .chip { height: 28px; padding: 0 10px; flex: none; }
+  .menu { left: auto; right: 0; width: min(300px, calc(100vw - 24px)); }
+  .menu-item { padding: 11px 10px; }  /* bigger touch targets */
+
+  /* Tabs become an app-style bar along the bottom edge. */
+  .tabs {
+    position: fixed; top: auto; bottom: 0; left: 0; right: 0; z-index: 30; margin: 0;
+    display: grid; grid-template-columns: repeat(4, 1fr); gap: 0;
+    padding: 0 max(8px, env(safe-area-inset-right)) env(safe-area-inset-bottom) max(8px, env(safe-area-inset-left));
+    border-bottom: 0; border-top: 1px solid var(--border);
+    background: color-mix(in srgb, var(--surface-1) 92%, transparent); backdrop-filter: blur(10px);
+  }
+  .tabs button {
+    flex-direction: column; gap: 3px; padding: 9px 0 8px; font: 600 10.5px var(--sans); letter-spacing: 0;
+    border-bottom: 0; border-top: 2px solid transparent; margin: -1px 0 0;  /* indicator sits on the bar's edge */
+  }
+  .tabs button[aria-selected="true"] { border-top-color: var(--series-1); }
+  .tab-ico { display: block; width: 22px; height: 22px; }
+  .toast { left: 12px; right: 12px; bottom: calc(76px + env(safe-area-inset-bottom)); max-width: none; }
+
+  .grid { gap: 12px; }
+  .card { padding: 14px; }
+  .card h2 { flex-wrap: wrap; white-space: nowrap; }
+
+  /* Board: two even columns of facts; the board keeps a readable size and pans sideways. */
+  .glance { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  .g-item { height: 38px; padding: 0 10px; gap: 6px; min-width: 0; overflow: hidden; align-items: center; }
+  .g-item.g-wide { grid-column: span 2; }
+  .g-v { font-size: 14px; white-space: nowrap; }
+  .board-card { padding: 10px; }
+  .board-wrap { overflow-x: auto; margin: 0 -10px; padding: 0 10px; scrollbar-width: thin; }
+  svg.board { min-width: 680px; }
+  .pan-hint { display: block; margin: 8px 0 0; font-size: 12px; color: var(--text-muted); }
+  .legend { gap: 6px 12px; font-size: 12px; }
+  .detail { scroll-margin-top: 10px; }
+
+  /* Performance: resources as a two-column grid above the chart. */
+  .perf-list { position: static; display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  .perf-item { grid-template-columns: 1fr; gap: 6px; padding: 8px; background: var(--surface-1); border-color: var(--border); }
+  .pi-spark { height: 32px; }
+  .perf-main { padding: 14px; }
+  .perf-head { flex-wrap: wrap; }
+  .perf-head > div { flex: 1 1 160px; min-width: 0; }
+  .perf-head .filters { flex: none; }
+  .filters button { white-space: nowrap; padding: 5px 10px; }
+  .card h2.perf-title { font-size: 22px; }
+  .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 14px; }
+  .stat-v { font-size: 18px; }
+  .pools .row-bar { grid-template-columns: minmax(90px, auto) 1fr auto; }
+
+  /* Processes: fewer columns so names have room. */
+  #proc-search { flex: 1 1 100%; height: 38px; font-size: 16px; }  /* 16px stops iOS zooming on focus */
+  .proc-totals { margin-left: 0; }
+  table.procs .wide-only { display: none; }
+  table.procs td, table.procs th { padding-left: 5px; padding-right: 5px; }
+  table.procs td.num { white-space: nowrap; }
+  table.procs td.name { width: auto; }
+
+  .confirm-input { font-size: 16px; }
+  .dlg-body { max-height: 65vh; }
+}

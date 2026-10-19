@@ -24,6 +24,10 @@ workstation. Python standard library + one `ipmitool` binary, plain JS, no build
   `/api/history`), `app.js` header/power menu/health/settings/polling, `charts.js` shared
   helpers, `demo.js` the in-browser simulation (`?demo`, or when no helper answers).
   `#cpu2` / `#slot-6` style hashes preselect a board part; `?range=24h` presets the charts.
+  Phones (≤700 px): compact header, tabs as a bottom bar, the board pans sideways.
+  Icons and `static/manifest.webmanifest` make it installable to a home screen; regenerate
+  the PNGs with `python3 tools/make_icons.py` (dev-only, needs Pillow) and keep
+  `static/icon.svg` in step by hand. New static files must be added to `web.STATIC_FILES`.
 - `host_info.json`: static CPU models and DIMM layout that IPMI can't report.
 - `deploy/`: systemd units and installers for the Jetson (dashboard) and the xeon (agent).
 - `tests/`: stdlib `unittest`. Run `python3 -m unittest discover -s tests`.

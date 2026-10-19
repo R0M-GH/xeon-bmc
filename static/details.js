@@ -217,7 +217,9 @@ window.XB = window.XB || {};
         pick(`cpu${n}`), h == null ? null : `var(--heat-${h})`);
     });
     const mem = host && host.memory;
-    items.push(glanceItem("Memory", mem ? `${XB.bytes(mem.used_bytes)} / ${XB.bytes(mem.total_bytes)}` : "—", () => XB.setTab("performance")));
+    const memItem = glanceItem("Memory", mem ? `${XB.bytes(mem.used_bytes)} / ${XB.bytes(mem.total_bytes)}` : "—", () => XB.setTab("performance"));
+    memItem.classList.add("g-wide");  // full row on phones
+    items.push(memItem);
     const fans = Object.values(XB.board.CONFIG.cpuFans).map(n => F[n] ? Math.round(F[n].rpm) : "—");
     items.push(glanceItem("Fans", `${fans.join(" · ")} rpm`, pick("fan-FAN1")));
     if (host) items.push(glanceItem("Load", XB.hasLoad(host) ? host.load[0].toFixed(1) : "—", () => XB.setTab("processes"), null, "g-load"));

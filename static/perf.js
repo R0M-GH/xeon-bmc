@@ -221,10 +221,10 @@ window.XB = window.XB || {};
     { key: "name", label: "Name", cls: "name" },
     { key: "count", label: "#", cls: "num", group: true },
     { key: "pid", label: "PID", cls: "num", group: false },
-    { key: "user", label: "User", cls: "" },
+    { key: "user", label: "User", cls: "wide-only" },
     { key: "cpu_pct", label: "CPU", cls: "num" },
     { key: "mem_bytes", label: "Memory", cls: "num" },
-    { key: "threads", label: "Threads", cls: "num" },
+    { key: "threads", label: "Threads", cls: "num wide-only" },
   ];
   function procRows(host, grouped) {
     if (grouped && host.proc_groups) return host.proc_groups.map(g => ({ ...g, user: (g.users || []).join(", ") }));
@@ -260,7 +260,8 @@ window.XB = window.XB || {};
         let v = p[c.key];
         if (c.key === "cpu_pct") v = XB.pct(share);
         if (c.key === "mem_bytes") v = XB.bytes(p.mem_bytes);
-        const td = el("td", { class: c.cls || null, title: c.key === "cpu_pct" ? `${XB.pct(p.cpu_pct)} of one thread` : null }, v ?? "");
+        const title = c.key === "cpu_pct" ? `${XB.pct(p.cpu_pct)} of one thread` : c.key === "name" ? p.name : null;
+        const td = el("td", { class: c.cls || null, title }, v ?? "");
         if (c.key === "cpu_pct" && share > 0.5) td.style.background = `color-mix(in srgb, var(--warning) ${Math.min(60, Math.round(share * 0.6))}%, transparent)`;
         tr.appendChild(td);
       });
