@@ -8,19 +8,19 @@ workstation (Supermicro X11DAi-N, 2× Xeon Gold 6252, Intel Optane persistent me
 It reads the BMC over **IPMI** (via `ipmitool`) and the host through a small read-only
 agent, and shows:
 
-- An **interactive board diagram**: sockets with temperature and load rings, every DIMM
-  slot, fans, VRMs, chipset, BMC and ports. Click any part for details.
-- Power state, health, board and BIOS version
-- Live **POST code** with a rough boot-stage hint (Redfish source only, see Known limits)
-- Both CPUs: model, cores, temperature
-- A 16-slot **memory map**: DRAM, Optane PMem, empty, or faulted slots, with per-DIMM temperature
-- CPU temperature and per-socket load history (10 min, 1 h or 24 h), fan speeds, other sensors
-- The BMC event log, filterable by severity. An alarm and its "cleared" entry show as one row
-  with how long it lasted, and the Health badge counts only alarms that are still open
-- **Utilization** from the host agent: per-thread CPU heatmap, DRAM vs Optane per NUMA node,
-  disks, filesystems, network, top processes
-- **Settings**: theme, units, refresh rate, panels, links to T3 Code / Cockpit / the BMC
-  console, and optional **machine controls** (power, reset, identify LED) behind confirmations
+- A **header** that is also the control panel: the power button opens a menu (power on,
+  shut down, reset, power cycle, force off, identify LED; each confirmed, off unless enabled),
+  the Health pill shows open alarms, the BMC pill opens the BMC web page
+- **Board**: an interactive diagram with sockets (temperature and load rings), every DIMM slot,
+  fans, VRMs, chipset, BMC, ports and the PCIe cards in their real slots (SLOT6 is the top one).
+  Click a part for a one-line summary, a chart and the key facts; with nothing selected it lists
+  what needs attention
+- **Performance**: a task-manager view. CPU, memory, each disk and each network link on the
+  left with a small graph; the selected one gets full charts (10 min, 1 h or 24 h) and stats
+- **Processes**: every process from the host agent, grouped by name, sortable and filterable
+- **Health**: the BMC event log (an alarm and its "cleared" entry show as one row with how long
+  it lasted) and the board sensors
+- **Settings**: theme, units, refresh rate, and links (BMC web page, Cockpit, remote desktop)
 
 **Demo:** open `index.html?demo` (or any copy of the page with no helper behind it) and
 it simulates a full boot in your browser.

@@ -164,7 +164,8 @@ class ServerTests(unittest.TestCase):
             self.assertIn(b'id="board"', body)
 
     def test_static_allowlist(self):
-        for path in ("/static/app.js", "/static/board.js", "/static/charts.js", "/static/demo.js", "/static/style.css"):
+        for path in ("/static/app.js", "/static/board.js", "/static/charts.js", "/static/demo.js", "/static/details.js",
+                     "/static/perf.js", "/static/style.css"):
             self.assertEqual(self.get(path)[0], 200, path)
         for path in ("/static/../xeon_bmc.py", "/static/nope.js", "/xeon_bmc.py", "/host_info.json"):
             self.assertEqual(self.get(path)[0], 404, path)
@@ -183,7 +184,7 @@ class ServerTests(unittest.TestCase):
     def test_history_json(self):
         status, body = self.get("/api/history")
         self.assertEqual(status, 200)
-        self.assertEqual(set(json.loads(body)), {"t", "cpu1", "cpu2", "load1", "load2", "bucket_s"})
+        self.assertLessEqual({"t", "cpu1", "cpu2", "load1", "load2", "bucket_s"}, set(json.loads(body)))
 
     def test_unknown_path_404(self):
         self.assertEqual(self.get("/nope")[0], 404)
@@ -406,3 +407,69 @@ class HistoryTests(unittest.TestCase):
             self.push(s, m * 60, 40, 40)
         h = s.long_history()
         self.assertLessEqual(h["t"][-1] - h["t"][0], 86400)
+
+
+FULL_HOST = {
+    "cpu": {"total_pct": 55.5, "sockets": [{"id": 0, "pct": 50.0}, {"id": 1, "pct": 61.0}]},
+    "memory": {"used_bytes": 1000, "total_bytes": 4000},
+    "disks": [{"name": "nvme1n1", "read_bps": 10.0, "write_bps": 20.0, "busy_pct": 5.0},
+              {"name": "../../etc", "read_bps": 1.0, "write_bps": 1.0, "busy_pct": 1.0}],
+    "net": [{"iface": "eno2np1", "rx_bps": 300.0, "tx_bps": 400.0}, {"iface": 7, "rx_bps": 1, "tx_bps": 1}],
+}
+
+
+class HostSeriesTests(unittest.TestCase):
+    def push(self, s, at):
+        with mock.patch("bmc_common.time.time", return_value=at):
+            s.push_history(40, 41, None)
+
+    def test_host_series_flattens_the_snapshot(self):
+        import bmc_common
+        got = bmc_common.host_series(FULL_HOST)
+        self.assertEqual(got["cpu"], 55.5)
+        self.assertEqual(got["mem_used"], 1000.0)
+        self.assertEqual(got["disk.nvme1n1.r"], 10.0)
+        self.assertEqual(got["disk.nvme1n1.busy"], 5.0)
+        self.assertEqual(got["net.eno2np1.tx"], 400.0)
+        self.assertFalse([k for k in got if "etc" in k or "7" in k])  # odd names are dropped
+
+    def test_new_series_are_backfilled_and_vanished_ones_pruned(self):
+        s = xb.State("live", "h")
+        self.push(s, 1000)                 # no host yet
+        s.set("host", FULL_HOST)
+        self.push(s, 1003)
+        h = s.snapshot()["history"]
+        self.assertEqual(h["disk.nvme1n1.w"], [None, 20.0])
+        s.set("host", None)
+        self.push(s, 2000)                 # 10+ min later: the old samples age out
+        h = s.snapshot()["history"]
+        self.assertNotIn("disk.nvme1n1.w", h)
+        self.assertEqual(h["cpu1"], [40])  # core series always stay
+
+    def test_huge_integers_from_the_agent_are_ignored(self):
+        import bmc_common
+        self.assertIsNone(bmc_common._num(10 ** 400))
+        s = xb.State("live", "h")
+        s.set("host", {"cpu": {"total_pct": 10 ** 400, "sockets": [{"id": 0, "pct": 10 ** 400}]}})
+        self.push(s, 1000)  # must not raise
+        self.assertEqual(s.snapshot()["history"]["load1"], [None])
+
+    def test_container_interfaces_are_not_recorded(self):
+        import bmc_common
+        got = bmc_common.host_series({"net": [{"iface": "veth1a2b", "rx_bps": 1, "tx_bps": 1},
+                                              {"iface": "docker0", "rx_bps": 1, "tx_bps": 1}]})
+        self.assertFalse([k for k in got if k.startswith("net.")])
+
+    def test_series_count_is_capped(self):
+        import bmc_common
+        t = bmc_common.SeriesTable(("cpu1",))
+        for i in range(bmc_common.MAX_SERIES + 50):
+            t.append(i, {f"disk.d{i}.r": 1.0})
+        self.assertEqual(len(t.cols) - 2, bmc_common.MAX_SERIES)  # minus "t" and the core column
+
+    def test_long_history_has_host_series(self):
+        s = xb.State("live", "h")
+        s.set("host", FULL_HOST)
+        self.push(s, 6000)
+        self.push(s, 6060)
+        self.assertEqual(s.long_history()["net.eno2np1.rx"], [300.0])

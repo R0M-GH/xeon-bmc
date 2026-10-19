@@ -27,6 +27,8 @@ STATIC_FILES = {
     "/static/board.js": ("static/board.js", "text/javascript; charset=utf-8"),
     "/static/charts.js": ("static/charts.js", "text/javascript; charset=utf-8"),
     "/static/demo.js": ("static/demo.js", "text/javascript; charset=utf-8"),
+    "/static/details.js": ("static/details.js", "text/javascript; charset=utf-8"),
+    "/static/perf.js": ("static/perf.js", "text/javascript; charset=utf-8"),
 }
 SECURITY_HEADERS = {
     "Cache-Control": "no-store",

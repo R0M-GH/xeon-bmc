@@ -8,6 +8,8 @@
 <script src="static/charts.js" defer></script>
 <script src="static/board.js" defer></script>
 <script src="static/demo.js" defer></script>
+<script src="static/details.js" defer></script>
+<script src="static/perf.js" defer></script>
 <script src="static/app.js" defer></script>
 </head>
 <body>
@@ -16,10 +18,25 @@
     <h1 id="title">xeon</h1>
     <span class="sub" id="subtitle">Supermicro X11DAi-N</span>
   </div>
-  <span class="chip" id="chip-power"><span class="dot" id="power-dot"></span><span id="power-text">Power</span></span>
-  <span class="chip" id="chip-health"><span id="health-text">Health</span></span>
-  <span class="chip" id="chip-bmc" title="BMC link (IPMI over the Jetson cable)"><span class="dot" id="bmc-dot"></span><span id="bmc-text">BMC</span></span>
-  <span class="chip" id="chip-host" title="Host agent on the xeon (CPU / RAM / disk use)"><span class="dot" id="host-dot"></span><span id="host-text">Host</span></span>
+  <div class="power-wrap">
+    <button type="button" class="chip chip-btn" id="power-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="power-menu">
+      <svg class="power-icon" viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M10 2.5v7"/><path d="M5.6 5.3a6.5 6.5 0 1 0 8.8 0"/></svg>
+      <span id="power-text">Power</span>
+      <svg class="caret" viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 8l4 4 4-4"/></svg>
+    </button>
+    <div class="menu" id="power-menu" role="menu" aria-labelledby="power-btn" hidden>
+      <div class="menu-head" id="power-menu-head"></div>
+      <div id="power-items"></div>
+      <p class="menu-note" id="controls-note"></p>
+    </div>
+  </div>
+  <button type="button" class="chip chip-btn" id="chip-health" title="Open the Health tab"><span id="health-text">Health</span></button>
+  <a class="chip chip-btn" id="chip-bmc" href="https://192.168.137.50/" target="_blank" rel="noopener noreferrer"
+     title="Open the BMC web page (remote console, fan mode). Reached through the Jetson's subnet route.">
+    <span class="dot" id="bmc-dot"></span><span id="bmc-text">BMC</span>
+    <svg class="ext" viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M8 4H4v12h12v-4M11 3h6v6M17 3l-8 8"/></svg>
+  </a>
+  <button type="button" class="chip chip-btn" id="chip-host" title="Open Performance"><span class="dot" id="host-dot"></span><span id="host-text">Host</span></button>
   <div class="spacer"></div>
   <div class="clock" id="clock">--:--:--</div>
   <button class="icon-btn" id="settings-btn" type="button" aria-haspopup="dialog">
@@ -33,101 +50,77 @@
 <nav class="tabs" role="tablist" aria-label="Sections">
   <button type="button" role="tab" id="tab-btn-board" data-tab="board" aria-controls="tab-board">Board</button>
   <button type="button" role="tab" id="tab-btn-performance" data-tab="performance" aria-controls="tab-performance">Performance</button>
-  <button type="button" role="tab" id="tab-btn-health" data-tab="health" aria-controls="tab-health">Health <span class="tab-badge hidden" id="health-badge"></span></button>
-  <button type="button" role="tab" id="tab-btn-control" data-tab="control" aria-controls="tab-control">Control</button>
+  <button type="button" role="tab" id="tab-btn-processes" data-tab="processes" aria-controls="tab-processes">Processes</button>
+  <button type="button" role="tab" id="tab-btn-health" data-tab="health" aria-controls="tab-health">Health</button>
 </nav>
 
 <main id="main">
   <div class="tabpanel grid" id="tab-board" role="tabpanel" aria-labelledby="tab-btn-board">
-    <div class="vitals span-12" id="vitals"></div>
-  <section class="card span-8 board-card" aria-labelledby="h-board">
-    <h2 id="h-board">Board <span class="aside muted" id="board-aside"></span></h2>
-    <div class="board-wrap" id="board"></div>
-    <div class="legend">
-      <span><i class="sw" style="background:var(--series-1)"></i>DRAM</span>
-      <span><i class="sw" style="background:var(--series-2)"></i>Optane PMem</span>
-      <span><i class="sw empty"></i>Empty</span>
-      <span><i class="sw fault"></i>Missing / fault</span>
-      <span>cool <i class="heatbar"></i> hot</span>
-      <span class="muted">ring = CPU load</span>
-    </div>
-  </section>
-
-  <section class="card span-4 detail" aria-labelledby="h-detail">
-    <h2 id="h-detail">Details <button class="aside filters-btn icon-btn hidden" id="detail-reset" type="button" style="height:24px;font-size:11px">Overview</button></h2>
-    <div id="detail-body" aria-live="polite"></div>
-  </section>
+    <div class="glance span-12" id="glance"></div>
+    <section class="card span-8 board-card" aria-labelledby="h-board">
+      <h2 id="h-board">Board <span class="aside muted" id="board-aside"></span></h2>
+      <div class="board-wrap" id="board"></div>
+      <div class="legend">
+        <span><i class="sw" style="background:var(--series-1)"></i>DRAM</span>
+        <span><i class="sw" style="background:var(--series-2)"></i>Optane PMem</span>
+        <span><i class="sw empty"></i>Empty</span>
+        <span><i class="sw fault"></i>Missing / fault</span>
+        <span>cool <i class="heatbar"></i> hot</span>
+        <span class="muted">ring = CPU load</span>
+      </div>
+    </section>
+    <section class="card span-4 detail" aria-labelledby="h-detail">
+      <h2 id="h-detail">Details <button class="aside filters-btn icon-btn hidden" id="detail-reset" type="button" style="height:24px;font-size:11px">Overview</button></h2>
+      <div id="detail-body" aria-live="polite"></div>
+    </section>
   </div>
 
-  <div class="tabpanel grid" id="tab-performance" role="tabpanel" aria-labelledby="tab-btn-performance" hidden>
-  <section class="card span-6" aria-labelledby="h-temp">
-    <h2 id="h-temp">CPU temperature
-      <span class="filters" role="group" aria-label="Time range for both charts">
-        <button type="button" data-range="10m">10 min</button>
-        <button type="button" data-range="1h">1 h</button>
-        <button type="button" data-range="24h">24 h</button>
-      </span>
-    </h2>
-    <div class="legend" style="margin:0 0 6px">
-      <span><i class="key-line" style="border-color:var(--series-1)"></i>CPU1</span>
-      <span><i class="key-line" style="border-color:var(--series-2)"></i>CPU2</span>
+  <div class="tabpanel" id="tab-performance" role="tabpanel" aria-labelledby="tab-btn-performance" hidden>
+    <div class="perf">
+      <div class="perf-list" id="perf-list" role="listbox" aria-label="Resources"></div>
+      <section class="card perf-main" aria-labelledby="perf-title">
+        <div class="perf-head">
+          <div>
+            <h2 class="perf-title" id="perf-title">CPU</h2>
+            <div class="perf-sub" id="perf-sub"></div>
+          </div>
+          <span class="filters" role="group" aria-label="Time range">
+            <button type="button" data-range="10m">10 min</button>
+            <button type="button" data-range="1h">1 h</button>
+            <button type="button" data-range="24h">24 h</button>
+          </span>
+        </div>
+        <div id="perf-body"></div>
+      </section>
     </div>
-    <div class="chart-wrap" id="temp-wrap">
-      <svg class="chart" id="temp-chart" height="190" role="img" aria-label="CPU temperatures over the selected time range"></svg>
-      <div class="tooltip" id="temp-tt"></div>
-    </div>
-  </section>
+  </div>
 
-  <section class="card span-6" aria-labelledby="h-load">
-    <h2 id="h-load">CPU load <span class="aside muted" id="load-aside">per socket, from the host agent</span></h2>
-    <div class="legend" style="margin:0 0 6px">
-      <span><i class="key-line" style="border-color:var(--series-1)"></i>CPU1</span>
-      <span><i class="key-line" style="border-color:var(--series-2)"></i>CPU2</span>
-    </div>
-    <div class="chart-wrap" id="load-wrap">
-      <svg class="chart" id="load-chart" height="190" role="img" aria-label="CPU load per socket over time"></svg>
-      <div class="tooltip" id="load-tt"></div>
-    </div>
-  </section>
-
-  <section class="card span-7" aria-labelledby="h-util">
-    <h2 id="h-util">Utilization <span class="aside muted" id="util-aside"></span></h2>
-    <div id="util-body"></div>
-  </section>
-
-  <section class="card span-5" aria-labelledby="h-procs">
-    <h2 id="h-procs">Top processes <span class="aside muted">by CPU</span></h2>
-    <div id="procs-body"></div>
-  </section>
+  <div class="tabpanel" id="tab-processes" role="tabpanel" aria-labelledby="tab-btn-processes" hidden>
+    <section class="card" aria-labelledby="h-procs">
+      <div class="proc-bar">
+        <h2 id="h-procs">Processes</h2>
+        <input type="search" id="proc-search" placeholder="Filter by name or user" autocomplete="off" spellcheck="false" aria-label="Filter processes">
+        <label class="toggle"><input type="checkbox" id="proc-group" checked> Group by name</label>
+        <span class="muted proc-totals" id="proc-totals"></span>
+      </div>
+      <div class="proc-table-wrap" id="procs-body"></div>
+    </section>
   </div>
 
   <div class="tabpanel grid" id="tab-health" role="tabpanel" aria-labelledby="tab-btn-health" hidden>
-  <section class="card span-8" aria-labelledby="h-events">
-    <h2 id="h-events">BMC event log
-      <span class="filters" role="group" aria-label="Filter events">
-        <button type="button" data-filter="all">All</button>
-        <button type="button" data-filter="warn">Warnings+</button>
-        <button type="button" data-filter="crit">Critical</button>
-      </span>
-    </h2>
-    <ul class="events" id="events"></ul>
-  </section>
-
-  <section class="card span-4" aria-labelledby="h-sensors">
-    <h2 id="h-sensors">Sensors</h2>
-    <table><thead><tr><th>Sensor</th><th class="num">Now</th><th class="num">Warn</th></tr></thead><tbody id="sensors"></tbody></table>
-  </section>
-  </div>
-
-  <div class="tabpanel grid" id="tab-control" role="tabpanel" aria-labelledby="tab-btn-control" hidden>
-    <section class="card span-6" aria-labelledby="h-controls">
-      <h2 id="h-controls">Machine controls</h2>
-      <div class="ctl-grid" id="controls"></div>
-      <p class="note" id="controls-note"></p>
+    <section class="card span-8" aria-labelledby="h-events">
+      <h2 id="h-events">BMC event log
+        <span class="filters" role="group" aria-label="Filter events">
+          <button type="button" data-filter="all">All</button>
+          <button type="button" data-filter="warn">Warnings+</button>
+          <button type="button" data-filter="crit">Critical</button>
+        </span>
+      </h2>
+      <ul class="events" id="events"></ul>
     </section>
-    <section class="card span-6 links" aria-labelledby="h-links">
-      <h2 id="h-links">Remote access</h2>
-      <ul id="links"></ul>
+    <section class="card span-4" aria-labelledby="h-sensors">
+      <h2 id="h-sensors">Sensors</h2>
+      <table><thead><tr><th>Sensor</th><th class="num">Now</th><th class="num">Warn</th></tr></thead><tbody id="sensors"></tbody></table>
     </section>
   </div>
 </main>
@@ -144,6 +137,10 @@
         <button type="button" data-value="C">°C</button><button type="button" data-value="F">°F</button></span></div>
       <div class="set-row"><span>Refresh</span><span class="seg" data-pref="refresh">
         <button type="button" data-value="1">1 s</button><button type="button" data-value="2">2 s</button><button type="button" data-value="5">5 s</button></span></div>
+    </section>
+    <section class="links">
+      <h3>Links</h3>
+      <ul id="links"></ul>
     </section>
   </div>
 </dialog>

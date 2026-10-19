@@ -222,6 +222,15 @@ class LoopTests(unittest.TestCase):
         self.assertEqual(s["history"]["cpu1"], [38.0])
         self.assertEqual(waits, [3])
 
+    def test_unexpected_error_keeps_the_poller_alive(self):
+        ipmi = self.fake()
+        state = xb.State("live", "bmc")
+        stop = threading.Event()
+        stop.wait = lambda t: stop.set()
+        with mock.patch.object(state, "push_history", side_effect=ValueError("odd data")):
+            ip.ipmi_loop(state, ipmi, INFO, xb.SLOT_ORDER, 3, stop, 12, 60)  # must not raise
+        self.assertIn("odd data", state.snapshot()["bmc"]["error"])
+
     def test_session_error_backs_off(self):
         ipmi = self.fake()
         ipmi.run.side_effect = ip.IpmiSessionError("Unable to establish IPMI v2 / RMCP+ session")

@@ -48,6 +48,36 @@ window.XB = window.XB || {};
     const p = (n) => String(n).padStart(2, "0");
     return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
   };
+  // A temperature difference in the chosen unit ("9 °C" / "16 °F").
+  XB.tempDelta = (d) => XB.prefs.units === "F" ? `${Math.round(d * 9 / 5)}°F` : `${Math.round(d)}°C`;
+  XB.shortDuration = (sec) => sec < 60 ? `${sec} s` : XB.duration(sec);
+
+  /* ---------- shared readings ---------- */
+  XB.hasLoad = (host) => !!(host && Array.isArray(host.load) && host.load.length >= 3);  // the agent sends [] if it can't read it
+  XB.tempsBy = (s) => Object.fromEntries((s.temps || []).map(t => [t.name, t]));
+  // The CPU's own "high" mark (coretemp, 88 °C on the 6252) comes from host_info.json;
+  // the BMC's warning threshold (93 °C) is later. Warn at whichever comes first.
+  XB.cpuHigh = function (s, n) {
+    const own = ((s.cpus || [])[n - 1] || {}).temp_high_c, bmc = (XB.tempsBy(s)[`CPU${n} Temp`] || {}).warn;
+    const marks = [own, bmc].filter(v => typeof v === "number");
+    return marks.length ? Math.min(...marks) : null;
+  };
+  // Still a problem: a warning or critical alarm the BMC hasn't cleared.
+  XB.isOpenAlarm = (e) => !("resolved_after_s" in e) && !e.cleared && ["warning", "critical"].includes(XB.sevKind(e.severity));
+
+  /* ---------- small bars ---------- */
+  XB.meter = function (pct, cls) {
+    const m = XB.el("div", { class: "meter" + (cls ? " " + cls : "") }), f = XB.el("div");
+    f.style.width = Math.max(0, Math.min(100, pct || 0)).toFixed(1) + "%";
+    m.appendChild(f);
+    return m;
+  };
+  XB.rowBar = function (label, value, pct, cls) {
+    const r = XB.el("div", { class: "row-bar" });
+    r.append(XB.el("span", { class: "lbl", title: label }, label), XB.meter(pct, cls), XB.el("span", { class: "v" }, value));
+    return r;
+  };
+
   // Heat level 0-4 from a temperature and its warning threshold.
   XB.heat = function (c, warn) {
     if (c == null) return null;
@@ -58,9 +88,9 @@ window.XB = window.XB || {};
   /* ---------- status pill: icon + label, never color alone ---------- */
   const ICONS = {
     good: "M5 10.5l3 3 7-7", warning: "M10 6v5M10 14v.5",
-    critical: "M6.5 6.5l7 7M13.5 6.5l-7 7", neutral: "M6 10h8",
+    critical: "M6.5 6.5l7 7M13.5 6.5l-7 7", neutral: "M6 10h8", info: "M10 9v5M10 6v.5",
   };
-  const PILL_COLORS = { good: "--good", warning: "--warning", critical: "--critical", neutral: "--text-muted" };
+  const PILL_COLORS = { good: "--good", warning: "--warning", critical: "--critical", neutral: "--text-muted", info: "--series-1" };
   XB.statusPill = function (kind, label) {
     const wrap = XB.el("span", { class: "status" });
     const svg = XB.sv("svg", { viewBox: "0 0 20 20", "aria-hidden": "true" });
@@ -97,8 +127,12 @@ window.XB = window.XB || {};
     const { el, sv, css } = XB;
     svg.replaceChildren();
     const W = svg.clientWidth || 600, H = +svg.getAttribute("height");
-    const pad = { l: 40, r: opts.endLabels ? 74 : 8, t: 10, b: 22 };
     const t = opts.t || [];
+    // Room on the right for "Name value" end labels, sized to the longest one.
+    const lastOf = (vals) => [...vals].reverse().find(v => v != null);
+    const labelLen = opts.endLabels ? Math.max(0, ...series.map(s => {
+      const v = lastOf(s.values); return v == null ? 0 : `${s.name} ${opts.fmt(v)}`.length; })) : 0;
+    const pad = { l: 40, r: opts.endLabels ? Math.max(74, labelLen * 7.4 + 18) : 8, t: 10, b: 22 };
     const valid = series.flatMap(s => s.values.filter(v => v != null));
     if (t.length < 2 || !valid.length) {
       svg.appendChild(sv("text", { x: pad.l, y: H / 2, class: "tick" }, opts.empty || "Collecting data…"));

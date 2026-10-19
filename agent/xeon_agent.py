@@ -36,7 +36,8 @@ SKIP_DISK_PREFIXES = ("loop", "ram", "zram", "dm-")
 MEM_KEYS = ("total_bytes", "used_bytes", "available_bytes", "cached_bytes",
             "swap_total_bytes", "swap_used_bytes")
 SECTOR = 512  # /proc/diskstats always counts 512-byte sectors
-TOP_PROCS = 12
+TOP_PROCS = 40  # individual processes, busiest first
+MAX_GROUPS = 300  # processes grouped by name (all of them, capped to bound the response)
 CLK_TCK = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
 PAGE = os.sysconf("SC_PAGE_SIZE") if hasattr(os, "sysconf") else 4096
 
@@ -352,6 +353,30 @@ def scan_procs():
     return out
 
 
+def proc_rss(pid):
+    """Resident memory in bytes, or None if the process exited mid-scan."""
+    statm = read(os.path.join(PROC, str(pid), "statm")).split()
+    try:
+        return int(statm[1]) * PAGE
+    except (IndexError, ValueError):
+        return None
+
+
+def proc_totals(procs):
+    return {"processes": len(procs), "threads": sum(v[3] for v in procs.values())}
+
+
+def cpu_rows(procs, p_procs, dt):
+    """[(cpu %, lifetime ticks, pid, comm, threads)], busiest first. 100% = one core, like top."""
+    rows = []
+    for key, (pid, comm, ticks, threads) in procs.items():
+        old = p_procs.get(key)
+        cpu = 100.0 * (ticks - old[2]) / CLK_TCK / dt if old and dt > 0 else 0.0
+        rows.append((max(cpu, 0.0), ticks, pid, comm, threads))
+    rows.sort(reverse=True)  # by cpu_pct, ties (first sample) by lifetime CPU time
+    return rows
+
+
 # --------------------------------------------------------------------------
 # Sampler: keeps the previous raw counters and builds snapshots from deltas
 # --------------------------------------------------------------------------
@@ -394,6 +419,8 @@ class Sampler:
                         "tx_bps": rate(v[1], p_net.get(i, v)[1]), "up": iface_up(i), "addrs": []}
                        for i, v in net.items() if i != "lo"]
         snap["procs"] = safe("procs", lambda: self._procs(procs, p_procs, dt), [])
+        snap["proc_groups"] = safe("proc_groups", lambda: self._proc_groups(procs, p_procs, dt), [])
+        snap["proc_totals"] = safe("proc_totals", lambda: proc_totals(procs), {"processes": 0, "threads": 0})
         snap["gpus"] = []
         body = json.dumps(snap, separators=(",", ":")).encode()
         with self.lock:
@@ -440,23 +467,34 @@ class Sampler:
 
     @staticmethod
     def _procs(procs, p_procs, dt):
-        rows = []
-        for key, (pid, comm, ticks, threads) in procs.items():
-            old = p_procs.get(key)
-            cpu = 100.0 * (ticks - old[2]) / CLK_TCK / dt if old and dt > 0 else 0.0
-            rows.append((max(cpu, 0.0), ticks, pid, comm, threads))
-        rows.sort(reverse=True)  # by cpu_pct, ties (first sample) by lifetime CPU time
         out = []
-        for cpu, _, pid, comm, threads in rows:
-            statm = read(os.path.join(PROC, str(pid), "statm")).split()
-            uid = proc_uid(pid)
-            if len(statm) < 2 or uid is None:
+        for cpu, _, pid, comm, threads in cpu_rows(procs, p_procs, dt):
+            mem, uid = proc_rss(pid), proc_uid(pid)
+            if mem is None or uid is None:
                 continue  # process exited mid-scan
             out.append({"pid": pid, "name": comm, "user": user_name(uid), "cpu_pct": round(cpu, 1),
-                        "mem_bytes": int(statm[1]) * PAGE, "threads": threads})
+                        "mem_bytes": mem, "threads": threads})
             if len(out) >= TOP_PROCS:
                 break
         return out
+
+    @staticmethod
+    def _proc_groups(procs, p_procs, dt):
+        """Every process, grouped by name (96 stress-ng-cpu workers -> one row)."""
+        groups = {}
+        for cpu, _, pid, comm, threads in cpu_rows(procs, p_procs, dt):
+            mem, uid = proc_rss(pid), proc_uid(pid)
+            if mem is None or uid is None:
+                continue
+            g = groups.setdefault(comm, {"name": comm, "count": 0, "cpu_pct": 0.0, "mem_bytes": 0,
+                                         "threads": 0, "users": set()})
+            g["count"] += 1
+            g["cpu_pct"] += cpu
+            g["mem_bytes"] += mem
+            g["threads"] += threads
+            g["users"].add(user_name(uid))
+        rows = sorted(groups.values(), key=lambda g: (g["cpu_pct"], g["mem_bytes"]), reverse=True)
+        return [dict(g, cpu_pct=round(g["cpu_pct"], 1), users=sorted(g["users"])[:3]) for g in rows[:MAX_GROUPS]]
 
     def snapshot_bytes(self):
         with self.lock:

@@ -17,10 +17,13 @@ workstation. Python standard library + one `ipmitool` binary, plain JS, no build
   `agent_client.py` (polls the host agent).
 - `agent/xeon_agent.py`: read-only task-manager agent that runs ON the xeon (reads /proc and
   /sys), serves `/api/host` on 127.0.0.1:8766, published with `tailscale serve`.
-- `index.html` + `static/`: the UI. `board.js` is the interactive board diagram (built once,
-  updated in place), `app.js` rendering/settings/controls, `charts.js` helpers,
-  `demo.js` the in-browser simulation (`?demo`, or when no helper answers). `#cpu2` style
-  hashes preselect a board part.
+- `index.html` + `static/`: the UI. Tabs: Board, Performance, Processes, Health; the power
+  menu lives in the header. `board.js` is the interactive board diagram (built once, updated
+  in place; PCIe cards in `CONFIG.slots`), `details.js` the board's detail panel and
+  "needs attention" list, `perf.js` the Performance and Processes tabs (history ranges via
+  `/api/history`), `app.js` header/power menu/health/settings/polling, `charts.js` shared
+  helpers, `demo.js` the in-browser simulation (`?demo`, or when no helper answers).
+  `#cpu2` / `#slot-6` style hashes preselect a board part; `?range=24h` presets the charts.
 - `host_info.json`: static CPU models and DIMM layout that IPMI can't report.
 - `deploy/`: systemd units and installers for the Jetson (dashboard) and the xeon (agent).
 - `tests/`: stdlib `unittest`. Run `python3 -m unittest discover -s tests`.

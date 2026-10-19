@@ -7,9 +7,18 @@ window.XB = window.XB || {};
   // Site facts not available from the BMC.
   const CONFIG = {
     cpuFans: { cpu1: "FAN1", cpu2: "FAN5" },        // Noctua coolers per socket
-    gpu: { slot: 2, name: "GT 1030 (unused)" },    // PCIe slot holding a card
-    nvme: "P4610 3.2 TB (boot) · P4800X 375 GB",
+    // PCIe cards. Supermicro numbers slots bottom-up, so SLOT6 is the top one. The CPU
+    // each slot hangs off comes from lspci (bus 85 = CPU2, bus 3a = CPU1). Drives are
+    // matched to the agent's disks by model, since nvme0/nvme1 can swap between boots.
+    slots: {
+      6: { name: "P4610 3.2 TB", kind: "nvme", model: "SSDPE2KE032T8", width: "x8", cpu: "CPU2",
+        role: "Boot drive: /, /boot/efi and swap" },
+      4: { name: "P4800X 375 GB", kind: "nvme", model: "MDTPE21K375GA", width: "x8", cpu: "CPU2",
+        role: "Optane SSD. Planned: /srv/fast for databases and VM disks" },
+      2: { name: "GT 1030", kind: "gpu", cpu: "CPU1", role: "Not driving a display; the console uses the BMC's VGA" },
+    },
   };
+  const SLOT_COUNT = 6;
   const LEFT_BANK = ["C1", "B1", "A2", "A1"];     // outer -> inner
   const RIGHT_BANK = ["D1", "D2", "E1", "F1"];    // inner -> outer
   // [cx, cy, r, label side]. CPU coolers sit above their sockets; the other
@@ -35,7 +44,7 @@ window.XB = window.XB || {};
     [[34, 34], [966, 640 - 14], [34, 626], [480, 394]].forEach(([x, y]) =>
       svg.appendChild(sv("circle", { class: "hole", cx: x, cy: y, r: 7 })));
     ["M60 60 H90 V420 H690", "M60 108 H80 V610 H640", "M350 245 H500", "M182 400 H780 V430",
-     "M640 470 H690", "M900 290 V430"].forEach(d => svg.appendChild(sv("path", { class: "trace", d })));
+     "M640 470 H690"].forEach(d => svg.appendChild(sv("path", { class: "trace", d })));
     svg.appendChild(sv("text", { class: "silk big", x: 80, y: 636 }, "SUPERMICRO X11DAi-N"));
     svg.appendChild(sv("text", { class: "silk", x: 330, y: 636 }, "layout approximate · click a part"));
 
@@ -145,12 +154,14 @@ window.XB = window.XB || {};
 
   function buildLower() {
     const { sv } = XB;
-    for (let i = 0; i < 6; i++) {
-      const id = `slot-${i + 1}`, y = 428 + i * 30;
-      const occupied = CONFIG.gpu && CONFIG.gpu.slot === i + 1;
-      const g = part(id, "pcie", `PCIe slot ${i + 1}`, "slot" + (occupied ? " occupied" : ""));
-      g.append(sv("rect", { class: "body", x: 100, y, width: 540, height: 14, rx: 3 }),
-        sv("text", { class: "silk", x: 108, y: y + 11 }, occupied ? `SLOT${i + 1} · ${CONFIG.gpu.name}` : `SLOT${i + 1}`));
+    for (let i = 0; i < SLOT_COUNT; i++) {  // drawn top to bottom: SLOT6 ... SLOT1
+      const n = SLOT_COUNT - i, card = CONFIG.slots[n], id = `slot-${n}`, y = 424 + i * 30;
+      const w = card && card.width === "x8" ? 330 : 540;
+      const g = part(id, "pcie", card ? `SLOT${n} · ${card.name}` : `PCIe SLOT${n}`, "slot" + (card ? ` occupied ${card.kind}` : ""));
+      const val = sv("text", { class: "silk", x: 100 + w - 8, y: y + 13, "text-anchor": "end" }, "");
+      g.append(sv("rect", { class: "body", x: 100, y, width: w, height: 18, rx: 3 }),
+        sv("text", { class: "silk" + (card ? " strong" : ""), x: 108, y: y + 13 }, card ? `SLOT${n} · ${card.name}` : `SLOT${n}`), val);
+      Object.assign(parts[id].refs, { n, card, val });
       svg.appendChild(g);
     }
     chip("bmc", "BMC · ASPEED AST2500", 690, 428, 90, 64, "AST2500");
@@ -160,10 +171,6 @@ window.XB = window.XB || {};
     const m2v = sv("text", { class: "silk", x: 698, y: 561 }, "M.2");
     m2.appendChild(m2v); parts.m2.refs.val = m2v;
     svg.appendChild(m2);
-    const nv = part("nvme", "nvme", "NVMe / U.2 drives", "port");
-    nv.append(sv("rect", { class: "body", x: 900, y: 130, width: 62, height: 160, rx: 5 }),
-      sv("text", { class: "silk", x: 931, y: 214, "text-anchor": "middle", transform: "rotate(-90 931 210)" }, "NVMe U.2"));
-    svg.appendChild(nv);
     sensorDot("sys", "System Temp", "System temperature sensor", 470, 404);
     sensorDot("periph", "Peripheral Temp", "Peripheral temperature sensor", 660, 610);
   }
@@ -260,12 +267,24 @@ window.XB = window.XB || {};
     const m2 = temps["M2NVMeSSD Temp"];
     parts.m2.refs.val.textContent = m2 ? `M.2 · ${XB.temp(m2.c)}` : "M.2 · empty";
     parts.m2.summary = m2 ? XB.temp(m2.c) : "Empty (Optane M10 planned)";
-    const nvme = host ? (host.disks || []).filter(d => d.name.startsWith("nvme")) : [];
-    parts.nvme.summary = nvme.length ? nvme.map(d => `${d.name} ${XB.rate(d.read_bps + d.write_bps)}`).join(" · ") : CONFIG.nvme;
-    for (let i = 1; i <= 6; i++) parts[`slot-${i}`].summary = CONFIG.gpu && CONFIG.gpu.slot === i ? CONFIG.gpu.name : "Empty";
+    for (let n = 1; n <= SLOT_COUNT; n++) {
+      const p = parts[`slot-${n}`], card = p.refs.card, disk = card && card.kind === "nvme" ? diskForSlot(host, card) : null;
+      p.refs.val.textContent = disk ? `R ${XB.rate(disk.read_bps)} · W ${XB.rate(disk.write_bps)}` : "";
+      p.summary = !card ? "Empty" : disk ? `${disk.name} · R ${XB.rate(disk.read_bps)} · W ${XB.rate(disk.write_bps)} · ${XB.pct(disk.busy_pct)} busy`
+        : card.kind === "nvme" ? (host ? "Not seen by the OS" : "Host agent offline") : card.name;
+    }
+  }
+
+  function diskForSlot(host, card) {
+    return host ? (host.disks || []).find(d => (d.model || "").includes(card.model)) || null : null;
+  }
+  function slotForDisk(disk) {
+    const hit = Object.entries(CONFIG.slots).find(([, c]) => c.model && (disk.model || "").includes(c.model));
+    return hit ? { slot: +hit[0], ...hit[1] } : null;
   }
 
   function select(id) {
+    if (id != null && !parts[id]) return;  // e.g. a fan header the diagram doesn't draw
     if (selected && parts[selected]) parts[selected].g.classList.remove("selected");
     selected = selected === id ? null : id;
     if (selected) parts[selected].g.classList.add("selected");
@@ -274,6 +293,8 @@ window.XB = window.XB || {};
 
   XB.board = {
     CONFIG,
+    diskForSlot,
+    slotForDisk,
     init(container, cb) { onSelect = cb; build(container); },
     update,
     select,

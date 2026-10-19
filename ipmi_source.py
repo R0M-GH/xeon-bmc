@@ -403,6 +403,8 @@ def ipmi_loop(state, ipmi, info, slot_order, interval, stop, event_limit, retry_
             stop.wait(retry_seconds)
         except IpmiError as e:
             state.update(bmc={"reachable": False, "error": str(e)})
+        except Exception as e:  # a parsing bug must not stop polling for good
+            state.update(bmc={"reachable": False, "error": f"{type(e).__name__}: {str(e)[:120]}"})
         tick += 1
         stop.wait(interval)
 
@@ -439,11 +441,11 @@ def run_check(ipmi):
 # --------------------------------------------------------------------------
 CONTROL_ACTIONS = {
     "power_on": ("Power on", ("chassis", "power", "on")),
-    "soft_off": ("Shut down (ACPI, like pressing the power button)", ("chassis", "power", "soft")),
+    "soft_off": ("Shut down", ("chassis", "power", "soft")),
     "reset": ("Hard reset", ("chassis", "power", "reset")),
     "power_cycle": ("Power cycle", ("chassis", "power", "cycle")),
     "power_off": ("Force power off", ("chassis", "power", "off")),
-    "identify": ("Blink the identify LED for 30 s", ("chassis", "identify", "30")),
+    "identify": ("Identify LED", ("chassis", "identify", "30")),
 }
 DESTRUCTIVE_ACTIONS = ("soft_off", "reset", "power_cycle", "power_off")
 

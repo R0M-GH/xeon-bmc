@@ -51,7 +51,7 @@ window.XB = window.XB || {};
           { id: 3, kind: "pmem", cpus: [], total_bytes: 248 * GiB, used_bytes: 18 * GiB * load },
         ] },
       disks: [
-        { name: "nvme0n1", model: "INTEL SSDPED1K375GA", read_bps: 0, write_bps: 0, busy_pct: 0 },
+        { name: "nvme0n1", model: "INTEL MDTPE21K375GA", read_bps: 0, write_bps: 0, busy_pct: 0 },
         { name: "nvme1n1", model: "INTEL SSDPE2KE032T8", read_bps: 2e6 * load + Math.random() * 3e5,
           write_bps: 8e6 * load + Math.random() * 5e5, busy_pct: +(12 * load).toFixed(1) },
       ],
@@ -62,6 +62,11 @@ window.XB = window.XB || {};
         cpu_pct: +(i === 0 ? 2400 * load : Math.max(0, 30 / (i + 1) + jitter(3))).toFixed(1),
         mem_bytes: (i === 0 ? 8 * GiB * load : (900 - i * 60) * 1024 ** 2), threads: i === 0 ? 48 : 1 + (i % 9) }))
         .sort((a, b) => b.cpu_pct - a.cpu_pct),
+      proc_groups: PROCS.map(([name, user], i) => ({ name, users: [user], count: i === 0 ? 48 : 1 + (i % 4),
+        cpu_pct: +(i === 0 ? 4600 * load : Math.max(0, 30 / (i + 1) + jitter(3))).toFixed(1),
+        mem_bytes: (i === 0 ? 16 * GiB * load : (900 - i * 60) * 1024 ** 2), threads: i === 0 ? 48 : 1 + (i % 9) }))
+        .sort((a, b) => b.cpu_pct - a.cpu_pct),
+      proc_totals: { processes: 512, threads: 1893 },
       gpus: [],
     };
   };
@@ -77,7 +82,7 @@ window.XB = window.XB || {};
         sensor: "Fan FAN1", event: "Lower Critical going low", cleared: false, resolved_after_s: 7, related: 1 },
       { time: "2026-10-16T09:18:40Z", severity: "Info", message: "BMC firmware 01.74.19 started" },
     ];
-    const hist = { t: [], cpu1: [], cpu2: [], watts: [], load1: [], load2: [] };
+    const hist = { t: [] };  // same shape as the server's: one array per series
     const t0 = Date.now() / 1000;
     let idx = -1, phase = t0, c1 = 31, c2 = 31;
     return function tick() {
@@ -93,8 +98,16 @@ window.XB = window.XB || {};
       c2 += ((31 + (on ? 11 + 30 * load : 0)) - c2) * 0.18 + jitter(0.4);
       const fan = (b) => on ? Math.round(b + 900 * load + jitter(25)) : 0;
       const host = osUp ? XB.demoHost(now, load, t0) : null;
-      hist.t.push(now); hist.cpu1.push(+c1.toFixed(1)); hist.cpu2.push(+c2.toFixed(1)); hist.watts.push(null);
-      hist.load1.push(host ? host.cpu.sockets[0].pct : null); hist.load2.push(host ? host.cpu.sockets[1].pct : null);
+      const sample = { cpu1: +c1.toFixed(1), cpu2: +c2.toFixed(1), load1: host ? host.cpu.sockets[0].pct : null,
+        load2: host ? host.cpu.sockets[1].pct : null };
+      if (host) {
+        Object.assign(sample, { cpu: host.cpu.total_pct, mem_used: host.memory.used_bytes });
+        host.disks.forEach(d => Object.assign(sample, { [`disk.${d.name}.r`]: d.read_bps, [`disk.${d.name}.w`]: d.write_bps, [`disk.${d.name}.busy`]: d.busy_pct }));
+        host.net.forEach(n => Object.assign(sample, { [`net.${n.iface}.rx`]: n.rx_bps, [`net.${n.iface}.tx`]: n.tx_bps }));
+      }
+      Object.keys(sample).forEach(k => { if (!hist[k]) hist[k] = hist.t.map(() => null); });
+      hist.t.push(now);
+      Object.keys(hist).forEach(k => { if (k !== "t") hist[k].push(sample[k] ?? null); });
       while (hist.t.length && now - hist.t[0] > 600) Object.values(hist).forEach(a => a.shift());
       const code = on ? boot[idx][0] : null;
       const slots = [];
@@ -125,8 +138,8 @@ window.XB = window.XB || {};
         host,
         host_error: osUp ? null : "demo: host booting",
         controls: { enabled: true, demo: true,
-          actions: { power_on: "Power on", soft_off: "Shut down (ACPI, like pressing the power button)", reset: "Hard reset",
-            power_cycle: "Power cycle", power_off: "Force power off", identify: "Blink the identify LED for 30 s" },
+          actions: { power_on: "Power on", soft_off: "Shut down", reset: "Hard reset",
+            power_cycle: "Power cycle", power_off: "Force power off", identify: "Identify LED" },
           destructive: ["soft_off", "reset", "power_cycle", "power_off"] },
       };
     };

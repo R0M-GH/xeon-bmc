@@ -205,6 +205,35 @@ class ProcTests(unittest.TestCase):
         self.assertEqual(rows[0]["mem_bytes"], 100 * xa.PAGE)
         self.assertEqual(rows[1]["user"], "root")
 
+    def test_process_groups_cover_every_process(self):
+        def stat(pid, comm, ticks, threads):
+            f = ["S"] + ["0"] * 10 + [str(ticks), "0"] + ["0"] * 4 + [str(threads), "0", "77"] + ["0"] * 20
+            return f"{pid} ({comm}) " + " ".join(f) + "\n"
+
+        with tempfile.TemporaryDirectory() as proc:
+            for pid in (10, 11, 12):
+                write(proc, f"{pid}/stat", stat(pid, "stress-ng-cpu", 0, 1))
+                write(proc, f"{pid}/statm", "1000 10 0 0 0 0 0\n")
+                write(proc, f"{pid}/status", "Uid:\t4000000\t0\t0\t0\n")
+            write(proc, "20/stat", stat(20, "sshd", 0, 2))
+            write(proc, "20/statm", "1000 500 0 0 0 0 0\n")
+            write(proc, "20/status", "Uid:\t0\t0\t0\t0\n")
+            with mock.patch.object(xa, "PROC", proc):
+                before = xa.scan_procs()
+                for pid in (10, 11, 12):
+                    write(proc, f"{pid}/stat", stat(pid, "stress-ng-cpu", 2 * xa.CLK_TCK, 1))
+                after = xa.scan_procs()
+                groups = xa.Sampler._proc_groups(after, before, 2.0)
+                totals = xa.proc_totals(after)
+        self.assertEqual([g["name"] for g in groups], ["stress-ng-cpu", "sshd"])
+        self.assertEqual(groups[0]["count"], 3)
+        self.assertEqual(groups[0]["cpu_pct"], 300.0)
+        self.assertEqual(groups[0]["mem_bytes"], 30 * xa.PAGE)
+        self.assertEqual(groups[0]["users"], ["4000000"])
+        self.assertEqual(groups[1]["users"], ["root"])
+        self.assertEqual(groups[1]["threads"], 2)
+        self.assertEqual(totals, {"processes": 4, "threads": 5})
+
 
 class TopologyTests(unittest.TestCase):
     def make_sys(self, root):
@@ -280,7 +309,7 @@ class HostHeaderTests(unittest.TestCase):
 
 
 KEYS = {"ts", "hostname", "os", "kernel", "uptime_s", "load", "cpu", "memory", "disks",
-        "filesystems", "net", "procs", "gpus"}
+        "filesystems", "net", "procs", "proc_groups", "proc_totals", "gpus"}
 
 
 class ServerTests(unittest.TestCase):
@@ -322,6 +351,9 @@ class ServerTests(unittest.TestCase):
         for p in d["procs"]:
             self.assertEqual(set(p), {"pid", "name", "user", "cpu_pct", "mem_bytes", "threads"})
         self.assertLessEqual(len(d["procs"]), xa.TOP_PROCS)
+        for g in d["proc_groups"]:
+            self.assertEqual(set(g), {"name", "count", "cpu_pct", "mem_bytes", "threads", "users"})
+        self.assertGreater(d["proc_totals"]["processes"], 0)
         for n in d["net"]:
             self.assertNotEqual(n["iface"], "lo")
 

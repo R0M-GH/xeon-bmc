@@ -2,15 +2,20 @@
 
 import json
 import math
+import re
 import threading
 import time
 from collections import deque
 
-HISTORY_SECONDS = 600  # keep 10 minutes of temperature / power / load history
+HISTORY_SECONDS = 600  # keep 10 minutes of every series at full rate
 LONG_BUCKET_S = 60  # the long history keeps one average per minute...
 LONG_HISTORY_SECONDS = 86400  # ...for a day (resets when the dashboard restarts)
-HISTORY_KEYS = ("t", "cpu1", "cpu2", "watts", "load1", "load2")
-LONG_KEYS = ("cpu1", "cpu2", "load1", "load2")
+CORE_SERIES = ("cpu1", "cpu2", "watts", "load1", "load2")  # always present, even when empty
+LONG_CORE_SERIES = ("cpu1", "cpu2", "load1", "load2")
+SERIES_NAME = re.compile(r"^[A-Za-z0-9_.:-]{1,32}$")  # disk / interface names from the agent
+MAX_DEVICES = 16  # per kind, so a confused agent can't grow the history without bound
+MAX_SERIES = 64  # non-core columns in total (devices come and go; each lives a day in the long history)
+SKIP_IFACES = re.compile(r"^(lo|veth|docker|br-|virbr)")  # container plumbing, not worth a graph
 EVENT_LIMIT = 12  # events kept in the state object
 
 # X11 dual-socket "2-1-1" layout: 8 slots per CPU. Order = physical grouping
@@ -64,6 +69,18 @@ def fmt_code(code):
 # --------------------------------------------------------------------------
 # Shared state
 # --------------------------------------------------------------------------
+def _num(v):
+    """A finite number from untrusted JSON, else None (NaN would break /api/state,
+    and a 400-digit integer can't become a float)."""
+    if not isinstance(v, (int, float)) or isinstance(v, bool):
+        return None
+    try:
+        f = float(v)
+    except OverflowError:
+        return None
+    return f if math.isfinite(f) else None
+
+
 def socket_loads(host):
     """(CPU1 %, CPU2 %) from a host agent snapshot, sockets in id order.
     The agent is a separate machine: anything malformed reads as no data."""
@@ -71,18 +88,67 @@ def socket_loads(host):
     socks = cpu.get("sockets") if isinstance(cpu, dict) else None
     by_id = {}
     for sock in socks if isinstance(socks, list) else []:
-        if not isinstance(sock, dict):
-            continue
-        sid, pct = sock.get("id"), sock.get("pct")
-        # NaN/Infinity would make /api/state invalid JSON for the browser.
-        if isinstance(sid, int) and isinstance(pct, (int, float)) and math.isfinite(pct):
-            by_id[sid] = float(pct)
+        if isinstance(sock, dict) and isinstance(sock.get("id"), int) and _num(sock.get("pct")) is not None:
+            by_id[sock["id"]] = _num(sock["pct"])
     loads = [by_id[i] for i in sorted(by_id)]
     return (loads + [None, None])[0], (loads + [None, None])[1]
 
 
+def host_series(host):
+    """{series name: number} for the Performance graphs: total CPU, memory used,
+    and each disk and network interface ("disk.nvme1n1.r", "net.eno2np1.tx")."""
+    if not isinstance(host, dict):
+        return {}
+    cpu, mem = host.get("cpu"), host.get("memory")
+    out = {"cpu": _num(cpu.get("total_pct")) if isinstance(cpu, dict) else None,
+           "mem_used": _num(mem.get("used_bytes")) if isinstance(mem, dict) else None}
+    devices = (("disk", host.get("disks"), "name", (("r", "read_bps"), ("w", "write_bps"), ("busy", "busy_pct"))),
+               ("net", host.get("net"), "iface", (("rx", "rx_bps"), ("tx", "tx_bps"))))
+    for prefix, items, name_key, fields in devices:
+        for item in (items if isinstance(items, list) else [])[:MAX_DEVICES]:
+            name = item.get(name_key) if isinstance(item, dict) else None
+            if isinstance(name, str) and SERIES_NAME.match(name) and not (prefix == "net" and SKIP_IFACES.match(name)):
+                for short, field in fields:
+                    out[f"{prefix}.{name}.{short}"] = _num(item.get(field))
+    return {k: v for k, v in out.items() if v is not None}
+
+
 def _avg(total, count):
     return round(total / count, 1) if count else None
+
+
+class SeriesTable:
+    """Named columns sharing one time column "t". A new column is backfilled with
+    None; a non-core column that holds only None after trimming is dropped (a disk
+    or interface that went away)."""
+
+    def __init__(self, core):
+        self.core = core
+        self.cols = {"t": deque(), **{k: deque() for k in core}}
+
+    def append(self, t, sample):
+        n = len(self.cols["t"])
+        for key in sample:
+            if key not in self.cols and len(self.cols) - 1 - len(self.core) < MAX_SERIES:
+                self.cols[key] = deque([None] * n)
+        self.cols["t"].append(t)
+        for key, col in self.cols.items():
+            if key != "t":
+                col.append(sample.get(key))
+
+    def trim(self, oldest):
+        t = self.cols["t"]
+        if not t or t[0] >= oldest:
+            return
+        while t and t[0] < oldest:
+            for col in self.cols.values():
+                col.popleft()
+        for key in [k for k, col in self.cols.items()
+                    if k != "t" and k not in self.core and all(v is None for v in col)]:
+            del self.cols[key]
+
+    def as_lists(self):
+        return {k: list(v) for k, v in self.cols.items()}
 
 
 class State:
@@ -100,13 +166,13 @@ class State:
             "fans": [],
             "power": {"watts": None, "available": False},
             "events": [],
-            "history": {k: [] for k in HISTORY_KEYS},
+            "history": {"t": [], **{k: [] for k in CORE_SERIES}},
             "host": None,  # xeon_agent.py snapshot (CPU/RAM/disk/net use), None when unreachable
             "host_error": None,
             "controls": {"enabled": False, "actions": {}, "destructive": []},
         }
-        self._hist = {k: deque() for k in HISTORY_KEYS}
-        self._long = {k: deque() for k in ("t",) + LONG_KEYS}
+        self._short = SeriesTable(CORE_SERIES)
+        self._long = SeriesTable(LONG_CORE_SERIES)
         self._bucket = None  # the minute being averaged: {"t", "sums", "counts"}
 
     def update(self, **kw):
@@ -124,19 +190,18 @@ class State:
             self.data[key] = value
             self.data["ts"] = time.time()
 
-    def push_history(self, cpu1, cpu2, watts, loads=None):
-        """One sample per BMC poll. Socket load comes from the latest host snapshot
-        (--demo passes its own, since it has no agent)."""
+    def push_history(self, cpu1, cpu2, watts, loads=None, extra=None):
+        """One sample per BMC poll. Load, memory, disk and network come from the latest
+        host snapshot (--demo passes its own loads and series, since it has no agent)."""
         with self.lock:
             now = time.time()
-            load1, load2 = loads if loads is not None else socket_loads(self.data.get("host"))
-            sample = {"t": now, "cpu1": cpu1, "cpu2": cpu2, "watts": watts, "load1": load1, "load2": load2}
-            for key in HISTORY_KEYS:
-                self._hist[key].append(sample[key])
-            while self._hist["t"] and now - self._hist["t"][0] > HISTORY_SECONDS:
-                for d in self._hist.values():
-                    d.popleft()
-            self.data["history"] = {k: list(v) for k, v in self._hist.items()}
+            host = self.data.get("host")
+            load1, load2 = loads if loads is not None else socket_loads(host)
+            sample = {"cpu1": cpu1, "cpu2": cpu2, "watts": watts, "load1": load1, "load2": load2,
+                      **host_series(host), **(extra or {})}
+            self._short.append(now, sample)
+            self._short.trim(now - HISTORY_SECONDS)
+            self.data["history"] = self._short.as_lists()
             self._add_to_minute(now, sample)
 
     def _add_to_minute(self, now, sample):
@@ -144,30 +209,28 @@ class State:
         if self._bucket is not None and self._bucket["t"] != start:
             self._close_minute()
         if self._bucket is None:
-            self._bucket = {"t": start, "sums": dict.fromkeys(LONG_KEYS, 0.0), "counts": dict.fromkeys(LONG_KEYS, 0)}
-        for key in LONG_KEYS:
-            if sample[key] is not None:
-                self._bucket["sums"][key] += sample[key]
-                self._bucket["counts"][key] += 1
+            self._bucket = {"t": start, "sums": {}, "counts": {}}
+        sums, counts = self._bucket["sums"], self._bucket["counts"]
+        for key, val in sample.items():
+            sums.setdefault(key, 0.0)
+            counts.setdefault(key, 0)
+            if val is not None:
+                sums[key] += val
+                counts[key] += 1
 
     def _close_minute(self):
-        b, hist = self._bucket, self._long
+        b, table = self._bucket, self._long
         self._bucket = None
-        if hist["t"] and b["t"] - hist["t"][-1] > 2 * LONG_BUCKET_S:  # no samples for a while:
-            hist["t"].append(hist["t"][-1] + LONG_BUCKET_S)            # a null point breaks the line
-            for key in LONG_KEYS:
-                hist[key].append(None)
-        hist["t"].append(b["t"])
-        for key in LONG_KEYS:
-            hist[key].append(_avg(b["sums"][key], b["counts"][key]))
-        while hist["t"] and b["t"] - hist["t"][0] > LONG_HISTORY_SECONDS:
-            for d in hist.values():
-                d.popleft()
+        times = table.cols["t"]
+        if times and b["t"] - times[-1] > 2 * LONG_BUCKET_S:  # no samples for a while:
+            table.append(times[-1] + LONG_BUCKET_S, {})        # a null point breaks the line
+        table.append(b["t"], {k: _avg(b["sums"][k], b["counts"][k]) for k in b["sums"]})
+        table.trim(b["t"] - LONG_HISTORY_SECONDS)
 
     def long_history(self):
         """Per-minute averages for the last day (finished minutes only)."""
         with self.lock:
-            return {**{k: list(v) for k, v in self._long.items()}, "bucket_s": LONG_BUCKET_S}
+            return {**self._long.as_lists(), "bucket_s": LONG_BUCKET_S}
 
     def snapshot(self):
         with self.lock:
