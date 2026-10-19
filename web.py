@@ -2,6 +2,7 @@
 
 GET  /, /static/*   the UI (fixed allowlist, no filesystem paths from requests)
 GET  /api/state     the state snapshot
+GET  /api/history   per-minute temperature and load averages for the last day
 POST /api/control   machine controls, only when started with --enable-controls
 """
 
@@ -104,6 +105,8 @@ def make_handler(state, allowed_hosts=frozenset(LOCAL_HOSTS), controller=None, c
             path = urlsplit(self.path).path  # ignore ?demo and other queries
             if path == "/api/state":
                 self._json(200, state.snapshot())
+            elif path == "/api/history":
+                self._json(200, state.long_history())
             elif path in STATIC_FILES:
                 name, ctype = STATIC_FILES[path]
                 try:

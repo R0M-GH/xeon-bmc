@@ -194,7 +194,7 @@ class LoopTests(unittest.TestCase):
     def fake(self):
         outputs = {("sdr", "elist", "full"): SDR, ("sensor",): SENSOR, ("chassis", "status"): CHASSIS,
                    ("mc", "info"): MC, ("fru", "print", "0"): FRU,
-                   ("sel", "elist", "last", "12"): SEL}
+                   ("sel", "elist", "last", "36"): SEL}
         ipmi = mock.Mock(sdr_cache="cached")
         ipmi.run.side_effect = lambda *a: outputs[a]
         ipmi.try_run.side_effect = lambda *a: (outputs.get(a), None if a in outputs else "nope")
@@ -263,7 +263,7 @@ class ControlTests(unittest.TestCase):
     def test_control_failure_is_reported(self):
         ipmi = mock.Mock()
         ipmi.run.side_effect = ip.IpmiError("Insufficient privilege level")
-        ok, msg = ip.IpmiControls(ipmi).run("fan_full")
+        ok, msg = ip.IpmiControls(ipmi).run("power_on")
         self.assertFalse(ok)
         self.assertIn("Insufficient privilege", msg)
 
@@ -273,5 +273,93 @@ class ControlTests(unittest.TestCase):
         self.assertIn("reset", st["destructive"])
         self.assertNotIn("identify", st["destructive"])
 
+    def test_no_fan_mode_controls(self):
+        # Supermicro fan mode (raw 0x30 0x45) needs Administrator; the dashboard
+        # account is Operator at most, so those buttons could never work.
+        self.assertFalse([k for k in ip.CONTROL_ACTIONS if k.startswith("fan")])
+        self.assertFalse([a for _, a in ip.CONTROL_ACTIONS.values() if a[0] == "raw"])
+
     def test_ipmitool_runs_in_utc(self):
         self.assertEqual(ip.Ipmi("bmc", "u", password="p").env["TZ"], "UTC")
+
+
+# Real power-up glitch from 2026-10-19: both fans read 0 RPM for a few seconds.
+GLITCH_SEL = """\
+  a0 | 10/19/2026 | 06:06:10 AM UTC | Fan FAN5 | Lower Critical going low  | Asserted | Reading 0 < Threshold 100 RPM
+  a1 | 10/19/2026 | 06:06:10 AM UTC | Fan FAN5 | Lower Non-recoverable going low  | Asserted | Reading 0 < Threshold 0 RPM
+  a2 | 10/19/2026 | 06:06:14 AM UTC | Fan FAN5 | Lower Non-recoverable going low  | Deasserted | Reading 1600 < Threshold 0 RPM
+  a3 | 10/19/2026 | 06:06:14 AM UTC | Fan FAN5 | Lower Critical going low  | Deasserted | Reading 1600 < Threshold 100 RPM
+  a4 | 10/19/2026 | 06:06:23 AM UTC | Fan FAN1 | Lower Critical going low  | Asserted | Reading 0 < Threshold 100 RPM
+  a5 | 10/19/2026 | 06:06:24 AM UTC | Fan FAN1 | Lower Non-recoverable going low  | Asserted | Reading 0 < Threshold 0 RPM
+  a6 | 10/19/2026 | 06:06:30 AM UTC | Fan FAN1 | Lower Non-recoverable going low  | Deasserted | Reading 1700 < Threshold 0 RPM
+  a7 | 10/19/2026 | 06:06:30 AM UTC | Fan FAN1 | Lower Critical going low  | Deasserted | Reading 1700 < Threshold 100 RPM
+  a8 | 10/19/2026 | 07:00:00 AM UTC | Temperature CPU2 Temp | Upper Non-critical going high | Asserted | Reading 94 > Threshold 93 degrees C
+"""
+
+
+class EventFoldTests(unittest.TestCase):
+    def test_parse_sel_keeps_sensor_event_and_direction(self):
+        ev = ip.parse_sel(GLITCH_SEL, 20)
+        self.assertEqual(ev[-1]["sensor"], "Fan FAN5")
+        self.assertEqual(ev[-1]["event"], "Lower Critical going low")
+        self.assertFalse(ev[-1]["cleared"])
+        self.assertTrue(ev[1]["cleared"])
+
+    def test_alarm_and_its_clear_become_one_resolved_event(self):
+        ev = ip.fold_events(ip.parse_sel(GLITCH_SEL, 20))
+        fan1 = [e for e in ev if e["sensor"] == "Fan FAN1"]
+        self.assertEqual(len(fan1), 1)  # 2 alarms + 2 clears -> one row
+        self.assertEqual(fan1[0]["severity"], "Critical")
+        self.assertEqual(fan1[0]["resolved_after_s"], 7)
+        self.assertEqual(fan1[0]["related"], 1)
+        self.assertNotIn("(cleared)", fan1[0]["message"])
+        self.assertEqual(fan1[0]["time"], "2026-10-19T06:06:23Z")
+
+    def test_sensors_are_not_merged_with_each_other(self):
+        ev = ip.fold_events(ip.parse_sel(GLITCH_SEL, 20))
+        self.assertEqual([e["sensor"] for e in ev], ["Temperature CPU2 Temp", "Fan FAN1", "Fan FAN5"])
+
+    def test_open_alarm_stays_unresolved(self):
+        ev = ip.fold_events(ip.parse_sel(GLITCH_SEL, 20))
+        self.assertEqual(ev[0]["severity"], "Warning")
+        self.assertNotIn("resolved_after_s", ev[0])
+
+    def test_clear_without_its_alarm_is_kept(self):
+        # The alarm is older than the slice of the log we read.
+        ev = ip.fold_events(ip.parse_sel(GLITCH_SEL, 20)[:2])
+        self.assertTrue(ev[-1]["cleared"])
+        self.assertEqual(ev[-1]["severity"], "OK")
+
+    def test_events_without_sensor_fields_pass_through(self):
+        ev = [{"time": None, "severity": "Warning", "message": "Can't read the event log"}]
+        self.assertEqual(ip.fold_events(ev), ev)
+
+    def test_pre_init_timestamps_do_not_crash_folding(self):
+        # Events logged before the BMC clock is set have no real date.
+        sel = """\
+  01 | Pre-Init |  0000 | Fan FAN1 | Lower Critical going low  | Asserted | Reading 0 < Threshold 100 RPM
+  02 | 10/19/2026 | 06:06:30 AM UTC | Fan FAN1 | Lower Critical going low  | Deasserted | Reading 1700 > Threshold 100 RPM
+  03 | 10/19/2026 | 06:07:00 AM UTC | Fan FAN1 | Lower Non-recoverable going low  | Asserted | Reading 0 < Threshold 0 RPM
+  04 | 10/19/2026 | 06:07:05 AM UTC | Fan FAN1 | Lower Non-recoverable going low  | Deasserted | Reading 1700 > Threshold 0 RPM
+"""
+        ev = ip.fold_events(ip.parse_sel(sel, 20))
+        self.assertEqual(len(ev), 2)
+        self.assertIsNone(ev[1]["resolved_after_s"])
+        self.assertEqual(ev[0]["resolved_after_s"], 5)
+
+    def test_repeated_alarm_is_closed_by_one_clear(self):
+        sel = """\
+  01 | 10/19/2026 | 06:00:00 AM UTC | Fan FAN1 | Lower Critical going low  | Asserted | Reading 0 < Threshold 100 RPM
+  02 | 10/19/2026 | 06:00:30 AM UTC | Fan FAN1 | Lower Critical going low  | Asserted | Reading 0 < Threshold 100 RPM
+  03 | 10/19/2026 | 06:00:40 AM UTC | Fan FAN1 | Lower Critical going low  | Deasserted | Reading 1700 > Threshold 100 RPM
+"""
+        ev = ip.fold_events(ip.parse_sel(sel, 20))
+        self.assertTrue(all("resolved_after_s" in e for e in ev))
+
+    def test_slow_poll_falls_back_to_raw_events_if_folding_breaks(self):
+        ipmi = mock.Mock(sdr_cache="cached")
+        ipmi.try_run.side_effect = lambda *a: (GLITCH_SEL if a[0] == "sel" else "", None)
+        state = xb.State("live", "bmc")
+        with mock.patch.object(ip, "fold_events", side_effect=TypeError("boom")):
+            ip.slow_poll(state, ipmi, INFO, 12)
+        self.assertEqual(len(state.snapshot()["events"]), 9)

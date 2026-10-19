@@ -73,10 +73,11 @@ window.XB = window.XB || {};
     const ts = () => new Date().toISOString().slice(0, 19) + "Z";
     const events = [
       { time: "2026-10-16T09:20:04Z", severity: "OK", message: "Chassis intrusion cleared" },
-      { time: "2026-10-16T09:18:51Z", severity: "Warning", message: "Fan FAN1: Lower Critical going low, Reading 0 < Threshold 100 RPM" },
+      { time: "2026-10-16T09:18:51Z", severity: "Critical", message: "Fan FAN1: Lower Critical going low, Reading 0 < Threshold 100 RPM",
+        sensor: "Fan FAN1", event: "Lower Critical going low", cleared: false, resolved_after_s: 7, related: 1 },
       { time: "2026-10-16T09:18:40Z", severity: "Info", message: "BMC firmware 01.74.19 started" },
     ];
-    const hist = { t: [], cpu1: [], cpu2: [], watts: [] };
+    const hist = { t: [], cpu1: [], cpu2: [], watts: [], load1: [], load2: [] };
     const t0 = Date.now() / 1000;
     let idx = -1, phase = t0, c1 = 31, c2 = 31;
     return function tick() {
@@ -91,7 +92,9 @@ window.XB = window.XB || {};
       c1 += ((31 + (on ? 9 + 30 * load : 0)) - c1) * 0.18 + jitter(0.4);
       c2 += ((31 + (on ? 11 + 30 * load : 0)) - c2) * 0.18 + jitter(0.4);
       const fan = (b) => on ? Math.round(b + 900 * load + jitter(25)) : 0;
+      const host = osUp ? XB.demoHost(now, load, t0) : null;
       hist.t.push(now); hist.cpu1.push(+c1.toFixed(1)); hist.cpu2.push(+c2.toFixed(1)); hist.watts.push(null);
+      hist.load1.push(host ? host.cpu.sockets[0].pct : null); hist.load2.push(host ? host.cpu.sockets[1].pct : null);
       while (hist.t.length && now - hist.t[0] > 600) Object.values(hist).forEach(a => a.shift());
       const code = on ? boot[idx][0] : null;
       const slots = [];
@@ -108,7 +111,7 @@ window.XB = window.XB || {};
         system: { manufacturer: "Supermicro", model: "X11DAi-N", bios: "4.7", power: on ? "On" : "Off", health: "OK",
           hostname: "xeon", boot_progress: osUp ? "OSRunning" : null },
         post: { code, stage: on ? stage(code) : "Powered off", available: true },
-        cpus: [1, 2].map(i => ({ socket: "CPU" + i, model: "Intel Xeon Gold 6252", cores: 24, threads: 48, max_mhz: 3700 })),
+        cpus: [1, 2].map(i => ({ socket: "CPU" + i, model: "Intel Xeon Gold 6252", cores: 24, threads: 48, max_mhz: 3700, temp_high_c: 88 })),
         memory: { total_gib: 64, slots },
         temps: on ? [T("CPU1 Temp", c1, 93, 98), T("CPU2 Temp", c2, 93, 98), T("PCH Temp", 41 + 8 * load, 85, 90),
           T("System Temp", 28 + 6 * load, 80, 85), T("Peripheral Temp", 33 + 5 * load, 80, 85),
@@ -118,14 +121,12 @@ window.XB = window.XB || {};
         fans: on ? [{ name: "FAN1", rpm: fan(300), health: "OK" }, { name: "FAN5", rpm: fan(300), health: "OK" }] : [],
         power: { watts: null, available: false },
         events: events.slice(0, 12),
-        history: { t: [...hist.t], cpu1: [...hist.cpu1], cpu2: [...hist.cpu2], watts: [...hist.watts] },
-        host: osUp ? XB.demoHost(now, load, t0) : null,
+        history: Object.fromEntries(Object.entries(hist).map(([k, v]) => [k, [...v]])),
+        host,
         host_error: osUp ? null : "demo: host booting",
         controls: { enabled: true, demo: true,
           actions: { power_on: "Power on", soft_off: "Shut down (ACPI, like pressing the power button)", reset: "Hard reset",
-            power_cycle: "Power cycle", power_off: "Force power off", identify: "Blink the identify LED for 30 s",
-            fan_standard: "Fan mode: Standard", fan_optimal: "Fan mode: Optimal", fan_heavyio: "Fan mode: Heavy IO",
-            fan_full: "Fan mode: Full speed" },
+            power_cycle: "Power cycle", power_off: "Force power off", identify: "Blink the identify LED for 30 s" },
           destructive: ["soft_off", "reset", "power_cycle", "power_off"] },
       };
     };

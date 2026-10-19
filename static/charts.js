@@ -119,7 +119,7 @@ window.XB = window.XB || {};
     }
     const span = t1 - t0;
     svg.appendChild(sv("text", { x: pad.l, y: H - 4, class: "tick" },
-      span >= 60 ? `-${Math.round(span / 60)} min` : `-${Math.round(span)} s`));
+      span >= 5400 ? `-${Math.round(span / 3600)} h` : span >= 60 ? `-${Math.round(span / 60)} min` : `-${Math.round(span)} s`));
     svg.appendChild(sv("text", { x: W - pad.r, y: H - 4, "text-anchor": "end", class: "tick" }, "now"));
     (opts.refLines || []).forEach(r => {
       if (r.v == null || r.v < lo || r.v > hi) return;

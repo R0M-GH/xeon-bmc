@@ -15,7 +15,7 @@ import os
 import re
 import subprocess
 import tempfile
-from datetime import datetime
+from datetime import datetime, timezone
 
 IPMI_TIMEOUT = 20  # seconds per ipmitool call
 # ipmitool prints this when the session can't be opened: wrong password,
@@ -183,10 +183,80 @@ def parse_sel(text, limit):
             msg += " (cleared)"
         if detail:
             msg += f", {detail}"
-        events.append({"time": sel_time(date, time_str),
-                       "severity": sel_severity(event, direction), "message": msg})
+        events.append({"time": sel_time(date, time_str), "severity": sel_severity(event, direction),
+                       "message": msg, "sensor": sensor, "event": event,
+                       "cleared": direction.lower().startswith("deasserted")})
     events.reverse()
     return events[:limit]
+
+
+FOLD_WINDOW_S = 10  # alarms on one sensor this close together are one incident
+SEVERITY_RANK = {"Info": 0, "OK": 0, "Warning": 1, "Critical": 2}
+
+
+def _epoch(t):
+    try:
+        return datetime.strptime(t, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
+    except (TypeError, ValueError):
+        return None
+
+
+def _pair_clears(events):
+    """Oldest-first rows. Each alarm swallows the later clear of the same sensor
+    and condition and records how long it lasted. A clear whose alarm is older
+    than what we read stays as its own row."""
+    rows, open_alarms = [], {}  # (sensor, event) -> alarms not cleared yet
+    for e in reversed(events):
+        row = dict(e)
+        if row.get("sensor") is None:
+            rows.append(row)
+            continue
+        key = (row["sensor"], row.get("event"))
+        alarms = open_alarms.pop(key, []) if row.get("cleared") else []
+        end = _epoch(row["time"])
+        for alarm in alarms:  # one clear ends every repeat of the same alarm
+            start = _epoch(alarm["time"])
+            alarm["_end"] = end
+            alarm["resolved_after_s"] = int(end - start) if start is not None and end is not None else None
+        if alarms:
+            continue
+        rows.append(row)
+        if not row.get("cleared"):
+            open_alarms.setdefault(key, []).append(row)
+    return rows
+
+
+def _merge_incidents(rows):
+    """Merge resolved alarms on one sensor that start within FOLD_WINDOW_S of each
+    other (a fan at 0 RPM trips both Lower Critical and Lower Non-recoverable)."""
+    merged = []
+    for row in rows:
+        start = _epoch(row.get("time"))
+        head = next((m for m in reversed(merged) if m.get("sensor") == row.get("sensor")), None)
+        head_start = _epoch(head.get("time")) if head is not None else None
+        # Every time must be real: "Pre-Init" entries (logged before the BMC clock
+        # was set) have none, and those are never merged.
+        if (row.get("sensor") is not None and "resolved_after_s" in row and start is not None
+                and head_start is not None and head.get("_end") is not None and row.get("_end") is not None
+                and start - head_start <= FOLD_WINDOW_S):
+            if SEVERITY_RANK.get(row["severity"], 0) > SEVERITY_RANK.get(head["severity"], 0):
+                head["severity"] = row["severity"]
+            head["_end"] = max(head["_end"], row["_end"])
+            head["resolved_after_s"] = int(head["_end"] - head_start)
+            head["related"] = head.get("related", 0) + 1
+            continue
+        merged.append(row)
+    return merged
+
+
+def fold_events(events):
+    """Newest-first events in, newest-first out: alarms joined with their clears,
+    and one row per incident instead of four."""
+    rows = _merge_incidents(_pair_clears(events))
+    for r in rows:
+        r.pop("_end", None)
+    rows.reverse()
+    return rows
 
 
 # --------------------------------------------------------------------------
@@ -262,6 +332,7 @@ def memory(dimm_temps, host_info, slot_order, powered):
 # --------------------------------------------------------------------------
 # Poller and self-check
 # --------------------------------------------------------------------------
+SEL_READ_FACTOR = 3
 POST_NOTE = "Needs Supermicro's Redfish license (not available over IPMI)"
 
 
@@ -281,9 +352,18 @@ def slow_poll(state, ipmi, info, event_limit):
     thresholds = parse_thresholds(ipmi.try_run("sensor")[0])
     mc = parse_kv(ipmi.try_run("mc", "info")[0])
     fru = parse_kv(ipmi.try_run("fru", "print", "0")[0])
-    sel, sel_err = ipmi.try_run("sel", "elist", "last", str(event_limit))
-    events = parse_sel(sel, event_limit) if sel is not None else [
-        {"time": None, "severity": "Warning", "message": f"Can't read the event log: {sel_err}"}]
+    # Read extra entries: folding alarms with their clears shrinks the list.
+    raw_limit = event_limit * SEL_READ_FACTOR
+    sel, sel_err = ipmi.try_run("sel", "elist", "last", str(raw_limit))
+    if sel is None:
+        events = [{"time": None, "severity": "Warning", "message": f"Can't read the event log: {sel_err}"}]
+    else:
+        events = parse_sel(sel, raw_limit)
+        try:
+            events = fold_events(events)
+        except Exception as e:  # an odd log entry must never stop the poller
+            print(f"event folding failed, showing raw events: {type(e).__name__}: {e}", flush=True)
+        events = events[:event_limit]
     cpus = [dict(c, health=None) for c in info.get("cpus", [])]
     state.update(
         bmc={"firmware": mc.get("Firmware Revision")},
@@ -354,7 +434,8 @@ def run_check(ipmi):
 # --------------------------------------------------------------------------
 # Machine controls (only with --enable-controls; the BMC account needs
 # Operator privilege). Each is one fixed ipmitool command: no user input
-# ever reaches the command line.
+# ever reaches the command line. No fan mode: Supermicro's raw 0x30 0x45
+# needs Administrator, and the dashboard account stays at Operator.
 # --------------------------------------------------------------------------
 CONTROL_ACTIONS = {
     "power_on": ("Power on", ("chassis", "power", "on")),
@@ -363,10 +444,6 @@ CONTROL_ACTIONS = {
     "power_cycle": ("Power cycle", ("chassis", "power", "cycle")),
     "power_off": ("Force power off", ("chassis", "power", "off")),
     "identify": ("Blink the identify LED for 30 s", ("chassis", "identify", "30")),
-    "fan_standard": ("Fan mode: Standard", ("raw", "0x30", "0x45", "0x01", "0x00")),
-    "fan_optimal": ("Fan mode: Optimal", ("raw", "0x30", "0x45", "0x01", "0x02")),
-    "fan_heavyio": ("Fan mode: Heavy IO", ("raw", "0x30", "0x45", "0x01", "0x04")),
-    "fan_full": ("Fan mode: Full speed", ("raw", "0x30", "0x45", "0x01", "0x01")),
 }
 DESTRUCTIVE_ACTIONS = ("soft_off", "reset", "power_cycle", "power_off")
 

@@ -50,7 +50,7 @@ echo "==> Writing $CONF_DIR/config"
 install -d -m 700 "$CONF_DIR"
 # The xeon's task-manager agent (deploy/install-xeon-agent.sh), same tailnet.
 AGENT_URL="${AGENT_URL:-https://xeon.${TS_NAME#*.}:8766/api/host}"
-# Machine controls (power / reset / fan mode, each confirmed in the UI). Rom asked
+# Machine controls (power / reset / identify, each confirmed in the UI). Rom asked
 # for them on 2026-10-16; they need the BMC account at Operator level to work.
 # Only this Tailscale login may use them (tailscale serve sets Tailscale-User-Login).
 CONTROL_USER="${CONTROL_USER:-$(tailscale status --self --json | python3 -c \

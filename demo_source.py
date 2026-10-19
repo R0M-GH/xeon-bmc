@@ -30,9 +30,9 @@ def demo_loop(state, interval, stop):
         bmc={"host": "demo", "firmware": "01.74.19", "reachable": True, "error": None},
         cpus=[
             {"socket": "CPU1", "model": "Intel(R) Xeon(R) Gold 6252 CPU @ 2.10GHz",
-             "cores": 24, "threads": 48, "max_mhz": 3700, "health": "OK"},
+             "cores": 24, "threads": 48, "max_mhz": 3700, "temp_high_c": 88, "health": "OK"},
             {"socket": "CPU2", "model": "Intel(R) Xeon(R) Gold 6252 CPU @ 2.10GHz",
-             "cores": 24, "threads": 48, "max_mhz": 3700, "health": "OK"},
+             "cores": 24, "threads": 48, "max_mhz": 3700, "temp_high_c": 88, "health": "OK"},
         ],
         memory={"total_gib": 64, "slots": slots},
     )
@@ -93,7 +93,8 @@ def demo_loop(state, interval, stop):
             post={"code": code, "stage": post_stage(code) if powered else "Powered off", "available": True},
             events=events[:12],
         )
-        state.push_history(round(c1, 1), round(c2, 1), watts)
+        state.push_history(round(c1, 1), round(c2, 1), watts,
+                           loads=(round(100 * load, 1), round(85 * load, 1)) if os_up else (None, None))
         stop.wait(min(interval, 1.0))
 
 

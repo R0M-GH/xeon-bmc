@@ -14,12 +14,13 @@ agent, and shows:
 - Live **POST code** with a rough boot-stage hint (Redfish source only, see Known limits)
 - Both CPUs: model, cores, temperature
 - A 16-slot **memory map**: DRAM, Optane PMem, empty, or faulted slots, with per-DIMM temperature
-- CPU temperature history (last 10 minutes), fan speeds, other sensors
-- The BMC event log, filterable by severity
+- CPU temperature and per-socket load history (10 min, 1 h or 24 h), fan speeds, other sensors
+- The BMC event log, filterable by severity. An alarm and its "cleared" entry show as one row
+  with how long it lasted, and the Health badge counts only alarms that are still open
 - **Utilization** from the host agent: per-thread CPU heatmap, DRAM vs Optane per NUMA node,
   disks, filesystems, network, top processes
 - **Settings**: theme, units, refresh rate, panels, links to T3 Code / Cockpit / the BMC
-  console, and optional **machine controls** (power, reset, fan mode) behind confirmations
+  console, and optional **machine controls** (power, reset, identify LED) behind confirmations
 
 **Demo:** open `index.html?demo` (or any copy of the page with no helper behind it) and
 it simulates a full boot in your browser.
@@ -166,11 +167,13 @@ yours). `tailscale serve` sets the `Tailscale-User-Login` header itself, so othe
 devices or scripts can't fake it. Polling asks the BMC for User privilege only; Operator is
 requested just for an action you confirmed (the account itself still holds Operator). Destructive actions (shutdown, reset, power cycle, force off) make you type
 `xeon`. Every action is logged with the Tailscale user who clicked it
-(`journalctl -u xeon-bmc`). Fan-mode changes override the tuned Standard setting.
+(`journalctl -u xeon-bmc`). There is no fan-mode button: Supermicro only lets Administrator
+change it, so use the BMC web page (Configuration, Fan Mode), or `sudo ipmitool raw 0x30 0x45 0x01 <mode>`
+on the xeon itself.
 
 ## Safety
 
-- **Read-only by default.** Polling only reads. Power, reset and fan-mode controls exist only with `--enable-controls`, each behind a confirmation. It never changes BMC settings or clears logs.
+- **Read-only by default.** Polling only reads. Power, reset and identify controls exist only with `--enable-controls`, each behind a confirmation. It never changes BMC settings or clears logs.
 - **Local only.** The helper listens on `127.0.0.1` and only answers requests for
   `localhost`, `127.0.0.1` or names passed with `--allow-host` (blocks DNS rebinding).
   Never put a BMC on the public internet. For remote access, use Tailscale.

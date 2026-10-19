@@ -47,13 +47,14 @@ defensively in `norm_snooping`).
 
 ## Rules (do not break)
 
-- **Read-only by default.** Polling only reads. Machine controls (power, reset, fan mode,
+- **Read-only by default.** Polling only reads. Machine controls (power, reset,
   identify) exist because Rom asked on 2026-10-16: they are off unless `--enable-controls`,
   each is a fixed command in `ipmi_source.CONTROL_ACTIONS` (no user input reaches argv),
   every click needs a confirm (destructive ones need typing "xeon"), the endpoint requires
   an allowed `Tailscale-User-Login` (`--control-user`), same-origin + `X-Xeon-BMC: 1`, one
   action at a time and a 5 s cooldown. Never add log-clear or BMC
-  settings changes.
+  settings changes. No fan mode: it needs Administrator (raw 0x30 0x45 answers 0xD4 at
+  Operator), and the dashboard account must stay at Operator.
 - **Bind to 127.0.0.1 only.** Never add a 0.0.0.0 default. Never suggest exposing the
   BMC or this helper to the internet; remote access goes through Tailscale (`serve`,
   never Funnel). Keep the Host header check; add names with `--allow-host`.

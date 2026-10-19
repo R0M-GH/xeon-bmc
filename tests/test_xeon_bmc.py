@@ -180,6 +180,11 @@ class ServerTests(unittest.TestCase):
     def test_rebinding_host_is_rejected(self):
         self.assertEqual(self.get("/api/state", host="evil.example")[0], 403)
 
+    def test_history_json(self):
+        status, body = self.get("/api/history")
+        self.assertEqual(status, 200)
+        self.assertEqual(set(json.loads(body)), {"t", "cpu1", "cpu2", "load1", "load2", "bucket_s"})
+
     def test_unknown_path_404(self):
         self.assertEqual(self.get("/nope")[0], 404)
 
@@ -340,3 +345,64 @@ class StateAndAgentTests(unittest.TestCase):
         snap = s.snapshot()
         self.assertIsNone(snap["host"])
         self.assertIn("down", snap["host_error"])
+
+
+HOST = {"cpu": {"sockets": [{"id": 1, "pct": 80.0}, {"id": 0, "pct": 20.0}], "per_cpu_pct": []}}
+
+
+class HistoryTests(unittest.TestCase):
+    def push(self, s, at, c1, c2):
+        with mock.patch("bmc_common.time.time", return_value=at):
+            s.push_history(c1, c2, None)
+
+    def test_short_history_records_socket_load_from_host(self):
+        s = xb.State("live", "h")
+        s.set("host", HOST)
+        self.push(s, 1000, 50, 60)
+        s.set("host", None)
+        self.push(s, 1003, 51, 61)
+        h = s.snapshot()["history"]
+        self.assertEqual(h["load1"], [20.0, None])  # socket id 0 is CPU1
+        self.assertEqual(h["load2"], [80.0, None])
+        self.assertEqual(h["cpu2"], [60, 61])
+
+    def test_hostile_socket_entries_are_ignored(self):
+        s = xb.State("live", "h")
+        s.set("host", {"cpu": {"sockets": ["x", {"id": 0, "pct": "lots"}]}})
+        self.push(s, 1000, 50, 60)
+        self.assertEqual(s.snapshot()["history"]["load1"], [None])
+
+    def test_non_finite_loads_are_dropped(self):
+        s = xb.State("live", "h")
+        s.set("host", {"cpu": {"sockets": [{"id": 0, "pct": float("nan")}, {"id": 1, "pct": float("inf")}]}})
+        self.push(s, 1000, 50, 60)
+        h = s.snapshot()["history"]
+        self.assertEqual((h["load1"], h["load2"]), ([None], [None]))
+
+    def test_long_history_averages_each_minute(self):
+        s = xb.State("live", "h")
+        for i, c in enumerate((40, 50, 60)):
+            self.push(s, 6000 + i * 3, c, None)  # minute 100
+        self.push(s, 6060, 70, None)               # minute 101 closes minute 100
+        h = s.long_history()
+        self.assertEqual(h["bucket_s"], 60)
+        self.assertEqual(h["t"], [6000])
+        self.assertEqual(h["cpu1"], [50.0])
+        self.assertEqual(h["cpu2"], [None])
+
+    def test_long_history_marks_gaps(self):
+        s = xb.State("live", "h")
+        self.push(s, 6000, 40, 40)
+        self.push(s, 6060, 41, 41)
+        self.push(s, 6600, 42, 42)  # 9 minutes with no data (BMC unreachable)
+        self.push(s, 6660, 43, 43)
+        h = s.long_history()
+        self.assertEqual(h["t"], [6000, 6060, 6120, 6600])
+        self.assertEqual(h["cpu1"], [40.0, 41.0, None, 42.0])
+
+    def test_long_history_keeps_one_day(self):
+        s = xb.State("live", "h")
+        for m in range(1500):
+            self.push(s, m * 60, 40, 40)
+        h = s.long_history()
+        self.assertLessEqual(h["t"][-1] - h["t"][0], 86400)

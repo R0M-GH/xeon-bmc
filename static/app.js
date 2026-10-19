@@ -3,14 +3,16 @@
 (function (XB) {
   const { $, el } = XB;
   const PREFS_KEY = "xeon-bmc-prefs";
-  const DEFAULT_PREFS = Object.freeze({ theme: "system", units: "C", refresh: 1, eventFilter: "all", tab: "board" });
+  const DEFAULT_PREFS = Object.freeze({ theme: "system", units: "C", refresh: 1, eventFilter: "all", tab: "board", range: "10m" });
   const TABS = ["board", "performance", "health", "control"];
   const DAY = 86400;
-  const HIST_SECONDS = 600;
+  const RANGES = Object.freeze({ "10m": 600, "1h": 3600, "24h": DAY });
+  const LONG_REFRESH_MS = 60000;  // the per-minute history only changes once a minute
 
   let prefs = loadPrefs();
   let last = null, demoTick = null, helperSeen = false, pollTimer = null;
-  let loadHist = { t: [], s0: [], s1: [] }, lastHostTs = null, demoT0 = Date.now() / 1000;
+  let demoT0 = Date.now() / 1000;
+  let longHist = null, longFetchedAt = 0, longFetching = false;  // /api/history cache
   let pending = null;  // action waiting for confirmation
 
   /* ---------- preferences (immutable updates) ---------- */
@@ -18,7 +20,8 @@
     try {
       const p = JSON.parse(localStorage.getItem(PREFS_KEY) || "{}");
       const merged = { ...DEFAULT_PREFS, ...p };
-      return TABS.includes(merged.tab) ? merged : { ...merged, tab: "board" };
+      const fixed = RANGES[merged.range] ? merged : { ...merged, range: "10m" };
+      return TABS.includes(fixed.tab) ? fixed : { ...fixed, tab: "board" };
     } catch (e) { return { ...DEFAULT_PREFS }; }
   }
   function setPrefs(patch) {
@@ -40,6 +43,7 @@
     document.querySelectorAll(".seg[data-pref] button").forEach(b =>
       b.setAttribute("aria-pressed", String(String(prefs[b.parentElement.dataset.pref]) === b.dataset.value)));
     document.querySelectorAll("[data-filter]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.filter === prefs.eventFilter)));
+    document.querySelectorAll("[data-range]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.range === prefs.range)));
     schedule(0);
     if (last) render(last);
   }
@@ -64,6 +68,15 @@
     banner.textContent = !live && bmc.error ? "Can't reach the BMC: " + bmc.error : "";
     $("main").classList.toggle("stale", !live);
     $("board-aside").textContent = `${power === "On" ? "running" : power.toLowerCase()} · updated ${new Date((s.ts || 0) * 1000).toLocaleTimeString([], { hour12: false })}`;
+  }
+
+  /* ---------- CPU temperature limits ---------- */
+  // The CPU's own "high" mark (coretemp, 88 °C on the 6252) comes from host_info.json;
+  // the BMC's warning threshold (93 °C) is later. Warn at whichever comes first.
+  function cpuHigh(s, n) {
+    const own = ((s.cpus || [])[n - 1] || {}).temp_high_c, bmc = (tempsBy(s)[`CPU${n} Temp`] || {}).warn;
+    const marks = [own, bmc].filter(v => typeof v === "number");
+    return marks.length ? Math.min(...marks) : null;
   }
 
   /* ---------- detail panel ---------- */
@@ -119,7 +132,9 @@
       const n = id.slice(-1), i = +n - 1, t = T[`CPU${n} Temp`], sock = socketOf(s, i), cpu = (s.cpus || [])[i] || {};
       const fanName = XB.board.CONFIG.cpuFans[id], fan = F[fanName], vrm = T[`VRMCpu${n} Temp`];
       head(`CPU${n}`, `Processor · socket P${n}`);
-      out.push(bigRead(t ? XB.temp(t.c) : "—", t && t.warn ? `warn ${XB.temp(t.warn)} · max ${XB.temp(t.crit)}` : null));
+      const high = cpuHigh(s, +n);
+      out.push(bigRead(t ? XB.temp(t.c) : "—", [high && `high ${XB.temp(high)}`, t && t.warn && t.warn !== high && `BMC warn ${XB.temp(t.warn)}`,
+        t && t.crit && `max ${XB.temp(t.crit)}`].filter(Boolean).join(" · ") || null));
       if (sock) out.push(el("div", { class: "sub-h" }, "Load", el("span", { class: "v" }, XB.pct(sock.pct))), meter(sock.pct));
       out.push(kv([["Model", cpu.model], ["Cores / threads", cpu.cores ? `${cpu.cores} / ${cpu.threads}` : null],
         ["Clock now", sock && sock.mhz_avg ? `${(sock.mhz_avg / 1000).toFixed(2)} GHz avg` : null],
@@ -183,26 +198,53 @@
   }
 
   /* ---------- charts ---------- */
-  function renderCharts(s) {
-    const h = s.history || {}, T = tempsBy(s), warn = (T["CPU1 Temp"] || {}).warn;
-    XB.lineChart("temp-chart", "temp-tt", "temp-wrap",
-      [{ name: "CPU1", color: "--series-1", values: h.cpu1 || [] }, { name: "CPU2", color: "--series-2", values: h.cpu2 || [] }],
-      { t: h.t || [], floor: 20, ceil: 100, step: 20, endLabels: true, fmt: (v) => XB.temp(v),
-        tickFmt: (v) => XB.temp(v, false), refLines: warn ? [{ v: warn, label: `warn ${XB.temp(warn)}` }] : [] });
-    XB.lineChart("load-chart", "load-tt", "load-wrap",
-      [{ name: "CPU1", color: "--series-1", values: loadHist.s0 }, { name: "CPU2", color: "--series-2", values: loadHist.s1 }],
-      { t: loadHist.t, floor: 0, ceil: 100, step: 25, endLabels: true, area: true, fmt: XB.pct, tickFmt: (v) => v + "%",
-        empty: s.host ? "Collecting data…" : "Host agent offline" });
+  // 10 min comes with every /api/state poll (one point per BMC poll). Longer ranges
+  // use /api/history, per-minute averages kept by the dashboard for a day.
+  function chartData(s) {
+    const win = RANGES[prefs.range], h = s.history || {};
+    // Right after a restart the per-minute history barely reaches further back than the
+    // 10 min one; only switch once it covers more.
+    const KEYS = ["cpu1", "cpu2", "load1", "load2"], ht = h.t || [];
+    const lt = (longHist && longHist.t) || [], bucket = (longHist && longHist.bucket_s) || 60;
+    const useLong = win > 600 && lt.length && lt[0] < (ht[0] ?? Infinity) - bucket;
+    // "Now" is the newest server sample, not this device's clock (it may be off).
+    const now = ht.length ? ht[ht.length - 1] : (s.ts || Date.now() / 1000);
+    let src = useLong ? longHist : h;
+    if (useLong && ht.length && ht[ht.length - 1] > lt[lt.length - 1] + bucket) {  // end on the live reading
+      const i = ht.length - 1;
+      src = { t: [...lt, ht[i]], ...Object.fromEntries(KEYS.map(k => [k, [...(longHist[k] || []), (h[k] || [])[i] ?? null]])) };
+    }
+    const from = (src.t || []).findIndex(v => now - v <= win);
+    const cut = (k) => from < 0 ? [] : (src[k] || []).slice(from);
+    return { t: cut("t"), ...Object.fromEntries(KEYS.map(k => [k, cut(k)])) };
   }
-  function trackLoad(s) {
-    const host = s.host;
-    if (!host || !host.cpu || host.ts === lastHostTs) return;
-    lastHostTs = host.ts;
-    const socks = [...host.cpu.sockets].sort((a, b) => a.id - b.id);
-    loadHist = {  // new arrays each time: no shared mutation with chart code
-      t: [...loadHist.t, host.ts], s0: [...loadHist.s0, socks[0] ? socks[0].pct : null], s1: [...loadHist.s1, socks[1] ? socks[1].pct : null] };
-    const keep = loadHist.t.findIndex(t => host.ts - t <= HIST_SECONDS);
-    if (keep > 0) loadHist = { t: loadHist.t.slice(keep), s0: loadHist.s0.slice(keep), s1: loadHist.s1.slice(keep) };
+  async function refreshLongHistory(force) {
+    if (longFetching || demoTick || RANGES[prefs.range] <= 600) return;
+    if (!force && Date.now() - longFetchedAt < LONG_REFRESH_MS) return;
+    longFetching = true;
+    try {
+      const r = await fetch("api/history", { cache: "no-store" });
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      longHist = await r.json();
+      longFetchedAt = Date.now();
+      if (last && prefs.tab === "performance") renderCharts(last);
+    } catch (e) {
+      longFetchedAt = Date.now();  // retry next minute, keep showing the 10 min data
+    } finally { longFetching = false; }
+  }
+  function renderCharts(s) {
+    refreshLongHistory(false);
+    const d = chartData(s), high = cpuHigh(s, 1), long = RANGES[prefs.range] > 600;
+    const waiting = long && !longHist && !demoTick ? "Loading history…" : null;
+    XB.lineChart("temp-chart", "temp-tt", "temp-wrap",
+      [{ name: "CPU1", color: "--series-1", values: d.cpu1 }, { name: "CPU2", color: "--series-2", values: d.cpu2 }],
+      { t: d.t, floor: 20, ceil: 100, step: 20, endLabels: true, fmt: (v) => XB.temp(v),
+        tickFmt: (v) => XB.temp(v, false), refLines: high ? [{ v: high, label: `CPU high ${XB.temp(high)}` }] : [],
+        empty: waiting || (long ? "No history yet: it starts when the dashboard starts" : "Collecting data…") });
+    XB.lineChart("load-chart", "load-tt", "load-wrap",
+      [{ name: "CPU1", color: "--series-1", values: d.load1 }, { name: "CPU2", color: "--series-2", values: d.load2 }],
+      { t: d.t, floor: 0, ceil: 100, step: 25, endLabels: true, area: true, fmt: XB.pct, tickFmt: (v) => v + "%",
+        empty: waiting || (s.host ? "Collecting data…" : "Host agent offline") });
   }
 
   /* ---------- utilization + processes ---------- */
@@ -270,13 +312,18 @@
     const keep = { all: () => true, warn: (k) => k === "warning" || k === "critical", crit: (k) => k === "critical" }[prefs.eventFilter] || (() => true);
     const ul = $("events"), items = (s.events || []).filter(e => keep(XB.sevKind(e.severity)));
     ul.replaceChildren(...items.slice(0, 12).map(e => {
-      const li = el("li");
-      li.append(el("span", { class: "when" }, XB.when(e.time)), XB.statusPill(XB.sevKind(e.severity), e.severity || "Info"),
-        el("span", { class: "msg" }, e.message));
+      const resolved = "resolved_after_s" in e, li = el("li", { class: resolved ? "resolved" : null });
+      const msg = el("span", { class: "msg" }, e.message);
+      if (resolved) msg.append(el("span", { class: "cleared" }, ` · back to normal${e.resolved_after_s != null ? " after " + shortDuration(e.resolved_after_s) : ""}` +
+        (e.related ? ` (${e.related + 1} alarms)` : "")));
+      li.append(el("span", { class: "when" }, XB.when(e.time)), XB.statusPill(XB.sevKind(e.severity), e.severity || "Info"), msg);
       return li;
     }));
     if (!items.length) ul.appendChild(el("li", { class: "muted" }, "No matching events"));
   }
+  const shortDuration = (sec) => sec < 60 ? `${sec} s` : XB.duration(sec);
+  // Still a problem: a warning or critical alarm the BMC hasn't cleared.
+  const isOpenAlarm = (e) => !("resolved_after_s" in e) && !e.cleared && ["warning", "critical"].includes(XB.sevKind(e.severity));
   function renderSensors(s) {
     const rows = (s.temps || []).filter(t => !/^cpu\s*[12]/i.test(t.name || "")).map(t => {
       const tr = el("tr");
@@ -304,7 +351,8 @@
     });
     box.replaceChildren(...buttons);
     $("controls-note").textContent = c.enabled
-      ? (c.demo ? "Demo mode: nothing is sent to a real machine." : "Every action asks for confirmation. Power actions need the BMC account at Operator level.")
+      ? (c.demo ? "Demo mode: nothing is sent to a real machine." : "Every action asks for confirmation and runs with the BMC account at Operator level. " +
+        "Fan mode needs Administrator, so it isn't here: change it on the BMC web page (Configuration, Fan Mode).")
       : "Off. Start the dashboard with --enable-controls and give the BMC account Operator privilege to use these.";
   }
   function renderLinks() {
@@ -377,8 +425,8 @@
       if (XB.board.selected !== id) XB.board.select(id);
     };
     const tiles = [1, 2].map(n => {
-      const t = T[`CPU${n} Temp`], sock = socketOf(s, n - 1), h = t ? XB.heat(t.c, t.warn) : null;
-      return vital(`CPU${n}`, t ? XB.temp(t.c) : "—", sock ? `${XB.pct(sock.pct)} load` : (t ? `warn ${XB.temp(t.warn)}` : "no reading"),
+      const t = T[`CPU${n} Temp`], sock = socketOf(s, n - 1), high = cpuHigh(s, n), h = t ? XB.heat(t.c, high) : null;
+      return vital(`CPU${n}`, t ? XB.temp(t.c) : "—", sock ? `${XB.pct(sock.pct)} load` : (high ? `high ${XB.temp(high)}` : "no reading"),
         pickPart(`cpu${n}`), h == null ? null : `var(--heat-${h})`);
     });
     tiles.push(vital("CPU load", host ? XB.pct(host.cpu.total_pct) : "—",
@@ -392,14 +440,12 @@
   }
   function renderHealthBadge(s) {
     const now = Date.now() / 1000;
-    const recent = (s.events || []).filter(e => { const t = Date.parse(e.time) / 1000; return !isNaN(t) && now - t < DAY; });
-    const kinds = recent.map(e => XB.sevKind(e.severity));
-    const n = kinds.filter(k => k === "warning" || k === "critical").length;
-    const b = $("health-badge");
+    const open = (s.events || []).filter(e => { const t = Date.parse(e.time) / 1000; return !isNaN(t) && now - t < DAY && isOpenAlarm(e); });
+    const n = open.length, b = $("health-badge");
     b.classList.toggle("hidden", !n);
-    b.classList.toggle("crit", kinds.includes("critical"));
+    b.classList.toggle("crit", open.some(e => XB.sevKind(e.severity) === "critical"));
     b.textContent = n ? String(n) : "";
-    b.title = n ? `${n} warning/critical events in the last 24 h` : "";
+    b.title = n ? `${n} uncleared warning/critical alarm${n > 1 ? "s" : ""} in the last 24 h` : "";
   }
   function setTab(tab, fromHash) {
     if (!TABS.includes(tab)) return;
@@ -429,7 +475,7 @@
       health: [() => renderEvents(s), () => renderSensors(s)],
       control: [() => renderControls(s), () => renderLinks()],
     };
-    const panels = [() => trackLoad(s), () => renderHeader(s), () => renderHealthBadge(s), ...byTab[prefs.tab]];
+    const panels = [() => renderHeader(s), () => renderHealthBadge(s), ...byTab[prefs.tab]];
     panels.filter(Boolean).forEach(fn => { try { fn(); } catch (e) { console.error("render:", e); } });
     if (focusKey) {
       const n = document.querySelector(`[data-fkey="${CSS.escape(focusKey)}"]`);
@@ -480,13 +526,16 @@
       setPrefs({ [key]: key === "refresh" ? +b.dataset.value : b.dataset.value });
     }));
     document.querySelectorAll("[data-filter]").forEach(b => b.addEventListener("click", () => setPrefs({ eventFilter: b.dataset.filter })));
+    document.querySelectorAll("[data-range]").forEach(b => b.addEventListener("click", () => { setPrefs({ range: b.dataset.range }); refreshLongHistory(true); }));
     $("confirm-input").addEventListener("input", (e) => { $("confirm-ok").disabled = e.target.value.trim().toLowerCase() !== "xeon"; });
     $("confirm-cancel").addEventListener("click", () => { pending = null; $("confirm").close(); });
     $("confirm-ok").addEventListener("click", runPending);
     matchMedia("(prefers-color-scheme: light)").addEventListener("change", () => { if (prefs.theme === "system") applyPrefs(); });
     window.addEventListener("resize", () => { if (last) render(last); });
     setInterval(() => { $("clock").textContent = new Date().toLocaleTimeString([], { hour12: false }); }, 250);
-    if (new URLSearchParams(location.search).has("demo")) demoTick = XB.makeBrowserDemo();
+    const query = new URLSearchParams(location.search);
+    if (query.has("demo")) demoTick = XB.makeBrowserDemo();
+    if (RANGES[query.get("range")]) prefs = { ...prefs, range: query.get("range") };  // e.g. ?range=24h#performance
     applyHash();
     applyPrefs();
   }

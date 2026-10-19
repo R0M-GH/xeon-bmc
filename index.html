@@ -61,19 +61,25 @@
 
   <div class="tabpanel grid" id="tab-performance" role="tabpanel" aria-labelledby="tab-btn-performance" hidden>
   <section class="card span-6" aria-labelledby="h-temp">
-    <h2 id="h-temp">CPU temperature <span class="aside muted">last 10 min</span></h2>
+    <h2 id="h-temp">CPU temperature
+      <span class="filters" role="group" aria-label="Time range for both charts">
+        <button type="button" data-range="10m">10 min</button>
+        <button type="button" data-range="1h">1 h</button>
+        <button type="button" data-range="24h">24 h</button>
+      </span>
+    </h2>
     <div class="legend" style="margin:0 0 6px">
       <span><i class="key-line" style="border-color:var(--series-1)"></i>CPU1</span>
       <span><i class="key-line" style="border-color:var(--series-2)"></i>CPU2</span>
     </div>
     <div class="chart-wrap" id="temp-wrap">
-      <svg class="chart" id="temp-chart" height="190" role="img" aria-label="CPU temperatures over the last 10 minutes"></svg>
+      <svg class="chart" id="temp-chart" height="190" role="img" aria-label="CPU temperatures over the selected time range"></svg>
       <div class="tooltip" id="temp-tt"></div>
     </div>
   </section>
 
   <section class="card span-6" aria-labelledby="h-load">
-    <h2 id="h-load">CPU load <span class="aside muted" id="load-aside">from the host agent</span></h2>
+    <h2 id="h-load">CPU load <span class="aside muted" id="load-aside">per socket, from the host agent</span></h2>
     <div class="legend" style="margin:0 0 6px">
       <span><i class="key-line" style="border-color:var(--series-1)"></i>CPU1</span>
       <span><i class="key-line" style="border-color:var(--series-2)"></i>CPU2</span>
