@@ -1,4 +1,4 @@
-/* Board tab: the slim "at a glance" line and the details panel for the selected part.
+/* Board tab: the details panel for the selected part.
    Each part leads with one plain sentence, then a chart, then a few facts; specs fold away. */
 "use strict";
 window.XB = window.XB || {};
@@ -199,30 +199,5 @@ window.XB = window.XB || {};
     else if (meta.kind === "bmc") bmcPart(s, out);
     else portPart(s, out, id, meta);
     $("detail-body").replaceChildren(...out);
-  };
-
-  /* ---------- at a glance (one slim line above the board) ---------- */
-  function glanceItem(label, value, onClick, dot, key) {
-    const b = el("button", { type: "button", class: "g-item", "data-fkey": key || "g-" + label });
-    if (dot) { const i = el("i", { class: "g-dot" }); i.style.background = dot; b.appendChild(i); }
-    b.append(el("span", { class: "g-l" }, label), el("span", { class: "g-v" }, value));
-    b.addEventListener("click", onClick);
-    return b;
-  }
-  XB.renderGlance = function (s) {
-    const T = XB.tempsBy(s), F = fansBy(s), host = s.host, pick = (id) => () => { if (XB.board.selected !== id) XB.board.select(id); };
-    const items = [1, 2].map(n => {
-      const t = T[`CPU${n} Temp`], sock = socketOf(s, n - 1), h = t ? XB.heat(t.c, XB.cpuHigh(s, n)) : null;
-      return glanceItem(`CPU${n}`, [t ? XB.temp(t.c) : "—", sock ? XB.pct(sock.pct) : null].filter(Boolean).join(" · "),
-        pick(`cpu${n}`), h == null ? null : `var(--heat-${h})`);
-    });
-    const mem = host && host.memory;
-    const memItem = glanceItem("Memory", mem ? `${XB.bytes(mem.used_bytes)} / ${XB.bytes(mem.total_bytes)}` : "—", () => XB.setTab("performance"));
-    memItem.classList.add("g-wide");  // full row on phones
-    items.push(memItem);
-    const fans = Object.values(XB.board.CONFIG.cpuFans).map(n => F[n] ? Math.round(F[n].rpm) : "—");
-    items.push(glanceItem("Fans", `${fans.join(" · ")} rpm`, pick("fan-FAN1")));
-    if (host) items.push(glanceItem("Load", XB.hasLoad(host) ? host.load[0].toFixed(1) : "—", () => XB.setTab("processes"), null, "g-load"));
-    $("glance").replaceChildren(...items);
   };
 })(window.XB);

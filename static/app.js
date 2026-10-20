@@ -210,7 +210,7 @@
     // Each panel renders on its own: one bad field can't blank the page.
     // Only the visible tab renders (charts need a laid-out width anyway).
     const byTab = {
-      board: [() => XB.renderGlance(s), () => XB.board.update(s), () => XB.renderDetail(s)],
+      board: [() => XB.board.update(s), () => XB.renderDetail(s)],
       performance: [() => XB.renderPerformance(s)],
       processes: [() => XB.renderProcesses(s)],
       health: [() => renderEvents(s), () => renderSensors(s)],
