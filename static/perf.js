@@ -208,7 +208,7 @@ window.XB = window.XB || {};
     const stats = el("div", { class: "stats" },
       stat("Active time", XB.pct(dev.busy_pct)), stat("Read", XB.rate(dev.read_bps)), stat("Write", XB.rate(dev.write_bps)),
       ...fs.map(f => stat(`Mounted at ${f.mount}`, `${XB.bytes(f.used_bytes)} used`, `of ${XB.bytes(f.total_bytes)}`)),
-      stat("Where", slot ? `SLOT${slot.slot}` : "—", slot ? `PCIe ${slot.width} · wired to ${slot.cpu}` : null));
+      stat("Where", slot ? slot.where : "—", slot ? `PCIe ${slot.width} · wired to ${slot.cpu}` : null));
     body.replaceChildren(pair, stats, fs.length ? el("span") : el("p", { class: "hint" }, "No mounted filesystem on this drive."));
     draw("pd-busy", d, [["Busy", "--good", `disk.${dev.name}.busy`]], { floor: 0, ceil: 100, step: 25, area: true, fmt: XB.pct, tickFmt: (v) => v + "%" });
     draw("pd-rate", d, [["Read", "--series-1", `disk.${dev.name}.r`], ["Write", "--series-2", `disk.${dev.name}.w`]],

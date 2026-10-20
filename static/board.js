@@ -17,6 +17,9 @@ window.XB = window.XB || {};
         role: "Optane SSD. Planned: /srv/fast for databases and VM disks" },
       2: { name: "GT 1030", kind: "gpu", cpu: "CPU1", role: "Not driving a display; the console uses the BMC's VGA" },
     },
+    // Onboard M.2 (PCIe 3.0 x4 slot; the M10 only uses x2). Its bus 5e sits on CPU1.
+    m2: { name: "Optane M10 16 GB", kind: "nvme", model: "MEMPEK1J016GA", width: "x2", cpu: "CPU1",
+      role: "Not set up yet. Planned: ZFS log device for the HDD pool (2027)" },
   };
   const SLOT_COUNT = 6;
   const LEFT_BANK = ["C1", "B1", "A2", "A1"];     // outer -> inner
@@ -178,7 +181,7 @@ window.XB = window.XB || {};
       const val = sv("text", { class: "silk", x: sx + w - 8, y: y + sh - 5, "text-anchor": "end" }, "");
       g.append(sv("rect", { class: "body", x: sx, y, width: w, height: sh, rx: 3 }),
         sv("text", { class: "silk" + (card ? " strong" : ""), x: sx + 8, y: y + sh - 5 }, card ? `SLOT${n} · ${card.name}` : `SLOT${n}`), val);
-      Object.assign(parts[id].refs, { n, card, val });
+      Object.assign(parts[id].refs, { n, card, val, where: `SLOT${n}` });
       svg.appendChild(g);
     }
     if (tall) {
@@ -189,10 +192,11 @@ window.XB = window.XB || {};
       chip("pch", "PCH · Intel C621", 800, 428, 110, 84, "C621");
     }
     const [mx, my, mw, mh] = tall ? [316, 1004, 240, 24] : [690, 548, 250, 18];
-    const m2 = part("m2", "m2", "M.2 slot", "slot");
-    m2.append(sv("rect", { class: "body", x: mx, y: my, width: mw, height: mh, rx: 3 }));
-    const m2v = sv("text", { class: "silk", x: mx + 8, y: my + mh - 5 }, "M.2");
-    m2.appendChild(m2v); parts.m2.refs.val = m2v;
+    const m2 = part("m2", "m2", `M.2 · ${CONFIG.m2.name}`, "slot occupied nvme");
+    const m2v = sv("text", { class: "silk", x: mx + mw - 8, y: my + mh - 5, "text-anchor": "end" }, "");
+    m2.append(sv("rect", { class: "body", x: mx, y: my, width: mw, height: mh, rx: 3 }),
+      sv("text", { class: "silk strong", x: mx + 8, y: my + mh - 5 }, "M.2 · M10"), m2v);
+    Object.assign(parts.m2.refs, { card: CONFIG.m2, val: m2v, where: "M.2", compact: tall });  // phone: too narrow for R and W
     svg.appendChild(m2);
     sensorDot("sys", "System Temp", "System temperature sensor", ...(tall ? [40, 420] : [470, 404]));
     sensorDot("periph", "Peripheral Temp", "Peripheral temperature sensor", ...(tall ? [330, 1060] : [660, 610]));
@@ -289,12 +293,11 @@ window.XB = window.XB || {};
     parts.lan2.summary = lan2 ? `↓ ${XB.rate(lan2.rx_bps)} ↑ ${XB.rate(lan2.tx_bps)}` : (host ? "Up" : "Host agent offline");
     parts.vga.summary = "Mirrored by the BMC remote console";
     parts.usb.summary = "—";
-    const m2 = temps["M2NVMeSSD Temp"];
-    XB.setText(parts.m2.refs.val, m2 ? `M.2 · ${XB.temp(m2.c)}` : "M.2 · empty");
-    parts.m2.summary = m2 ? XB.temp(m2.c) : "Empty (Optane M10 planned)";
-    for (let n = 1; n <= SLOT_COUNT; n++) {
-      const p = parts[`slot-${n}`], card = p.refs.card, disk = card && card.kind === "nvme" ? diskForSlot(host, card) : null;
-      XB.setText(p.refs.val, disk ? `R ${XB.rate(disk.read_bps)} · W ${XB.rate(disk.write_bps)}` : "");
+    for (const p of [parts.m2, ...Array.from({ length: SLOT_COUNT }, (_, i) => parts[`slot-${i + 1}`])]) {
+      const card = p.refs.card, disk = card && card.kind === "nvme" ? diskForSlot(host, card) : null;
+      const rw = !disk ? "" : p.refs.compact ? XB.rate(disk.read_bps + disk.write_bps)
+        : `R ${XB.rate(disk.read_bps)} · W ${XB.rate(disk.write_bps)}`;
+      XB.setText(p.refs.val, rw);
       p.summary = !card ? "Empty" : disk ? `${disk.name} · R ${XB.rate(disk.read_bps)} · W ${XB.rate(disk.write_bps)} · ${XB.pct(disk.busy_pct)} busy`
         : card.kind === "nvme" ? (host ? "Not seen by the OS" : "Host agent offline") : card.name;
     }
@@ -303,9 +306,11 @@ window.XB = window.XB || {};
   function diskForSlot(host, card) {
     return host ? (host.disks || []).find(d => (d.model || "").includes(card.model)) || null : null;
   }
-  function slotForDisk(disk) {
-    const hit = Object.entries(CONFIG.slots).find(([, c]) => c.model && (disk.model || "").includes(c.model));
-    return hit ? { slot: +hit[0], ...hit[1] } : null;
+  function slotForDisk(disk) {  // -> { where: "SLOT6" | "M.2", ...card } or null
+    const fits = (c) => c.model && (disk.model || "").includes(c.model);
+    if (fits(CONFIG.m2)) return { where: "M.2", ...CONFIG.m2 };
+    const hit = Object.entries(CONFIG.slots).find(([, c]) => fits(c));
+    return hit ? { where: `SLOT${hit[0]}`, ...hit[1] } : null;
   }
 
   function select(id) {

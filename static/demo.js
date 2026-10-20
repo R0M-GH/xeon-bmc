@@ -54,6 +54,7 @@ window.XB = window.XB || {};
         { name: "nvme0n1", model: "INTEL MDTPE21K375GA", read_bps: 0, write_bps: 0, busy_pct: 0 },
         { name: "nvme1n1", model: "INTEL SSDPE2KE032T8", read_bps: 2e6 * load + Math.random() * 3e5,
           write_bps: 8e6 * load + Math.random() * 5e5, busy_pct: +(12 * load).toFixed(1) },
+        { name: "nvme2n1", model: "INTEL MEMPEK1J016GA", read_bps: 0, write_bps: 0, busy_pct: 0 },
       ],
       filesystems: [{ mount: "/", device: "/dev/nvme1n1p2", fstype: "ext4", total_bytes: 2.9e12, used_bytes: 0.21e12 }],
       net: [{ iface: "eno2np1", rx_bps: 4e4 + Math.random() * 2e5, tx_bps: 2e4 + Math.random() * 6e4, up: true, addrs: [] },

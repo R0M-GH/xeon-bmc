@@ -38,7 +38,8 @@ workstation. Python standard library + one `ipmitool` binary, plain JS, no build
 
 - Supermicro X11DAi-N, BMC firmware 01.74.19, Redfish 1.8, BIOS 4.7.
 - 2× Xeon Gold 6252, 4× 16 GB DDR4 RDIMM, 4× 128 GB Optane DCPMM (planned App Direct,
-  2 DRAM + 2 PMem per CPU: DRAM A1/D1, PMem A2/D2).
+  2 DRAM + 2 PMem per CPU: DRAM A1/D1, PMem A2/D2). Optane M10 16 GB in the onboard M.2
+  (`CONFIG.m2` in `board.js`; the BMC has no temperature sensor reading for it).
 - DIMM slots per CPU (2-1-1 topology): A1 A2 B1 C1 | D1 D2 E1 F1.
 - BMC static 192.168.137.50 on the board's LAN1, cabled straight to a Jetson Orin Nano
   (`rom-jetson`, Ethernet 192.168.137.2/24, no gateway; internet over Wi-Fi). Only the

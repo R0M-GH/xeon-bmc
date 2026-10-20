@@ -147,16 +147,16 @@ window.XB = window.XB || {};
   }
 
   function slotPart(s, out, meta) {
-    const card = meta.refs.card, n = meta.refs.n;
-    if (!card) { head(out, "PCIe slot", `SLOT${n}`, "Empty."); return; }
+    const card = meta.refs.card, where = meta.refs.where;
+    if (!card) { head(out, "PCIe slot", where, "Empty."); return; }
     if (card.kind !== "nvme") {
-      head(out, `PCIe SLOT${n}`, card.name, `${card.role}.`);
+      head(out, `PCIe ${where}`, card.name, `${card.role}.`);
       out.push(facts([["Wired to", card.cpu], ["Width", card.width]]));
       return;
     }
     const disk = XB.board.diskForSlot(s.host, card);
     const fs = disk ? ((s.host || {}).filesystems || []).filter(f => (f.device || "").startsWith("/dev/" + disk.name)) : [];
-    head(out, `NVMe drive · SLOT${n}`, card.name, disk
+    head(out, `NVMe drive · ${where}`, card.name, disk
       ? `Reading ${XB.rate(disk.read_bps)}, writing ${XB.rate(disk.write_bps)}, ${XB.pct(disk.busy_pct)} busy.`
       : s.host ? "The OS doesn't see this drive right now." : "Live numbers need the host agent.");
     if (disk) {
@@ -165,7 +165,7 @@ window.XB = window.XB || {};
       out.push(el("div", { class: "spark-cap muted" }, "Read + write, last 10 min"));
     }
     out.push(facts([["Role", card.role], ...fs.map(f => [`Mounted at ${f.mount}`, `${XB.bytes(f.used_bytes)} of ${XB.bytes(f.total_bytes)} used`])]));
-    out.push(specs([["Device", disk && disk.name], ["Model", disk ? disk.model : card.model], ["Slot", `SLOT${n} · PCIe ${card.width}`], ["Wired to", card.cpu]]));
+    out.push(specs([["Device", disk && disk.name], ["Model", disk ? disk.model : card.model], ["Slot", `${where} · PCIe ${card.width}`], ["Wired to", card.cpu]]));
   }
 
   function bmcPart(s, out) {
@@ -181,9 +181,9 @@ window.XB = window.XB || {};
     const notes = {
       lan1: "Shared with the BMC and cabled only to the Jetson (192.168.137.0/24). Never connect it to the apartment network.",
       lan2: "The OS network, to the apartment wall jack.", vga: "Drawn by the BMC chip; blank until the BMC has booted.",
-      usb: "Rear USB ports.", m2: "Empty. Planned: Optane M10 16 GB as the ZFS log device for the HDD pool.",
+      usb: "Rear USB ports.",
     };
-    head(out, meta.kind === "m2" ? "M.2 slot" : "Port", meta.title, meta.summary && meta.summary !== "—" ? `${meta.summary}.` : null);
+    head(out, "Port", meta.title, meta.summary && meta.summary !== "—" ? `${meta.summary}.` : null);
     out.push(hint(notes[id] || notes[meta.kind] || ""));
   }
 
@@ -195,7 +195,7 @@ window.XB = window.XB || {};
     else if (meta.kind === "dimm") dimmPart(s, out, id, meta);
     else if (meta.kind === "fan") fanPart(s, out, meta);
     else if (["vrm", "sensor", "pch"].includes(meta.kind)) tempPart(s, out, meta);
-    else if (meta.kind === "pcie") slotPart(s, out, meta);
+    else if (meta.kind === "pcie" || meta.kind === "m2") slotPart(s, out, meta);
     else if (meta.kind === "bmc") bmcPart(s, out);
     else portPart(s, out, id, meta);
     $("detail-body").replaceChildren(...out);
