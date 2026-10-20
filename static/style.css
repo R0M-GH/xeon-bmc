@@ -105,6 +105,8 @@ header.top { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; mar
 .icon-btn:hover { border-color: var(--border-strong); color: var(--text-primary); }
 .icon-btn:focus-visible, .part:focus-visible, button:focus-visible { outline: 2px solid var(--series-1); outline-offset: 2px; }
 .icon-btn svg { width: 16px; height: 16px; }
+#settings-btn { width: 34px; padding: 0; justify-content: center; }
+#settings-btn svg { width: 18px; height: 18px; }
 
 .banner {
   display: none; margin-bottom: 14px; padding: 10px 14px; border-radius: 10px;
@@ -443,8 +445,7 @@ table.procs tbody tr:hover td { background: var(--surface-2); }
   .brand { order: 1; margin-right: auto; }
   .brand .sub, .clock, header.top > .spacer { display: none; }
   .power-wrap { order: 2; }
-  #settings-btn { order: 3; width: 34px; padding: 0; justify-content: center; }
-  #settings-btn .btn-label { display: none; }
+  #settings-btn { order: 3; }
   .pills { order: 4; display: flex; gap: 6px; flex-basis: 100%; overflow-x: auto; scrollbar-width: none; }
   .pills::-webkit-scrollbar { display: none; }
   .chip { height: 28px; padding: 0 10px; flex: none; }
