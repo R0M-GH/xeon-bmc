@@ -7,10 +7,12 @@ window.XB = window.XB || {};
   const RANGES = Object.freeze({ "10m": 600, "1h": 3600, "24h": DAY });
   const LONG_REFRESH_MS = 60000;  // the per-minute history only changes once a minute
   const MAX_PROC_ROWS = 150;
-  const NET_NAMES = { eno2np1: "Ethernet · LAN2", eno1np0: "Ethernet · LAN1 (BMC side)", tailscale0: "Tailscale" };
+  const NET_NAMES = { eno2np1: "Ethernet · LAN2", eno1np0: "Ethernet · LAN1", tailscale0: "Tailscale" };
+  const NET_SPARK_MIN = 1024 * 1024;  // tile sparklines: idle chatter stays flat instead of filling the box
   const NET_HIDE = /^(lo|docker\d*|veth|br-|virbr)/;
 
   let longHist = null, longFetchedAt = 0, longFetching = false;  // /api/history cache
+  let shownSel = null;  // the resource the list last scrolled to
 
   /* ---------- history for the selected range ---------- */
   // 10 min comes with every /api/state poll (one point per BMC poll). Longer ranges use
@@ -53,6 +55,14 @@ window.XB = window.XB || {};
     const p = 10 ** Math.floor(Math.log10(v)), m = v / p;
     return (m <= 1 ? 1 : m <= 2 ? 2 : m <= 5 ? 5 : 10) * p;
   };
+  // Byte axes: about four steps of 1, 2 or 5 x 10^n in the biggest binary unit that fits,
+  // so ticks read 50 / 100 / 150 KiB instead of 48.8 / 97.7 KiB.
+  const byteScale = (peak) => {
+    const top = Math.max(1024, peak), unit = 1024 ** Math.floor(Math.log(top) / Math.log(1024));
+    const step = niceCeil(top / unit / 4) * unit;
+    return { ceil: Math.ceil(top / step) * step, step };
+  };
+  const byteTick = (v) => XB.bytes(v).replace(".0 ", " ");
   const diskLabel = (d) => {
     const slot = XB.board.slotForDisk(d);
     return slot ? `${slot.name}` : (d.model || d.name);
@@ -83,8 +93,8 @@ window.XB = window.XB || {};
       return { sub: diskLabel(r.dev), value: `${XB.pct(r.dev.busy_pct)} busy`, spark: last(`disk.${r.dev.name}.busy`), color: "--good", ceil: 100 };
     }
     const rx = last(`net.${r.dev.iface}.rx`), tx = last(`net.${r.dev.iface}.tx`);
-    return { sub: r.dev.iface, value: `↓ ${XB.rate(r.dev.rx_bps)}  ↑ ${XB.rate(r.dev.tx_bps)}`,
-      spark: rx.map((v, i) => v == null && tx[i] == null ? null : (v || 0) + (tx[i] || 0)), color: "--warning" };
+    return { sub: r.dev.iface + (r.dev.iface === "eno1np0" ? " · BMC side" : ""), value: [`↓ ${XB.rate(r.dev.rx_bps)}`, `↑ ${XB.rate(r.dev.tx_bps)}`],
+      spark: rx.map((v, i) => v == null && tx[i] == null ? null : (v || 0) + (tx[i] || 0)), color: "--warning", ceil: NET_SPARK_MIN };
   }
 
   function renderList(s, items, sel) {
@@ -94,13 +104,20 @@ window.XB = window.XB || {};
       const b = el("button", { type: "button", class: "perf-item" + (active ? " active" : ""), role: "option",
         "aria-selected": String(active), "data-fkey": "perf-" + r.id });
       const text = el("div", { class: "pi-text" }, el("div", { class: "pi-name" }, r.name),
-        sm.sub ? el("div", { class: "pi-sub" }, sm.sub) : null, el("div", { class: "pi-val" }, sm.value));
+        sm.sub ? el("div", { class: "pi-sub" }, sm.sub) : null,
+        ...[].concat(sm.value).map(v => el("div", { class: "pi-val" }, v)));
       const spark = XB.sparkline(sm.spark || [], sm.color, { floor: 0, ceil: sm.ceil });
       spark.setAttribute("class", "spark pi-spark");
       b.append(spark, text);
       b.addEventListener("click", () => XB.setPrefs({ perfItem: r.id }));
       return b;
     }));
+    // Phones show the list as a sideways strip: bring a newly selected (or restored) tile into view.
+    if (sel !== shownSel) {
+      shownSel = sel;
+      const tile = box.querySelector(".perf-item.active");
+      if (tile && box.scrollWidth > box.clientWidth) box.scrollLeft = Math.max(0, tile.offsetLeft - box.offsetLeft - 12);
+    }
   }
 
   /* ---------- main view per resource ---------- */
@@ -115,13 +132,22 @@ window.XB = window.XB || {};
     const head = el("div", { class: "chart-head" }, el("span", {}, title));
     if (legend) head.appendChild(el("span", { class: "legend inline" }, ...legend.map(([name, color]) => {
       const k = el("i", { class: "key-line" }); k.style.borderColor = `var(${color})`;
-      return el("span", {}, k, name);
+      return el("span", {}, k, name, el("b", { class: "lv" }));  // latest value; shown on phones, where the end labels are off
     })));
     return el("div", { class: "chart-box" }, head, wrap);
   }
   function draw(id, d, series, opts) {
-    XB.lineChart(id + "-chart", id + "-tt", id + "-wrap",
-      series.map(([name, color, key]) => ({ name, color, values: d.get(key) })), { t: d.t, endLabels: true, ...opts });
+    const lines = series.map(([name, color, key]) => ({ name, color, values: d.get(key) }));
+    XB.lineChart(id + "-chart", id + "-tt", id + "-wrap", lines, { t: d.t, endLabels: true, ...opts });
+    // No room for values at the line ends (phones): show the latest ones in the legend instead.
+    const values = $(id + "-wrap").parentElement.querySelectorAll(".lv");
+    const inLegend = $(id + "-chart").dataset.endLabels === "off";
+    lines.forEach((l, i) => {
+      if (!values[i]) return;
+      const v = [...l.values].reverse().find(x => x != null);
+      values[i].hidden = !inLegend;
+      values[i].textContent = v == null ? "" : opts.fmt(v);
+    });
   }
 
   function viewCpu(s, d, body) {
@@ -160,7 +186,7 @@ window.XB = window.XB || {};
 
   function viewMem(s, d, body) {
     const m = s.host.memory, nodes = m.nodes || [];
-    const box = chartBox("pm", "Memory in use");
+    const box = chartBox("pm", "Memory in use", [["In use", "--series-2"]]);
     const stats = el("div", { class: "stats" },
       stat("In use", XB.bytes(m.used_bytes), XB.pct(100 * m.used_bytes / Math.max(1, m.total_bytes))),
       stat("Available", XB.bytes(m.available_bytes)), stat("Cached", XB.bytes(m.cached_bytes)),
@@ -170,15 +196,15 @@ window.XB = window.XB || {};
         `${XB.bytes(n.used_bytes)} / ${XB.bytes(n.total_bytes)}`, 100 * n.used_bytes / Math.max(1, n.total_bytes), n.kind === "pmem" ? "pmem" : "")));
     if (!nodes.some(n => n.kind === "pmem")) pools.appendChild(el("p", { class: "hint" }, "The 512 GB of Optane PMem isn't online as memory yet (homelab Phase 1)."));
     body.replaceChildren(box, stats, pools);
-    draw("pm", d, [["In use", "--series-2", "mem_used"]], { floor: 0, ceil: m.total_bytes, step: niceCeil(m.total_bytes / 4),
-      area: true, fmt: XB.bytes, tickFmt: (v) => XB.bytes(v).replace(".0 ", " ") });
+    draw("pm", d, [["In use", "--series-2", "mem_used"]], { floor: 0, ...byteScale(m.total_bytes),
+      area: true, fmt: XB.bytes, tickFmt: byteTick });
     return { title: "Memory", sub: `${XB.bytes(m.total_bytes)} usable` };
   }
 
   function viewDisk(s, d, body, dev) {
     const slot = XB.board.slotForDisk(dev), fs = (s.host.filesystems || []).filter(f => (f.device || "").startsWith("/dev/" + dev.name));
     const peak = Math.max(1, ...d.get(`disk.${dev.name}.r`).concat(d.get(`disk.${dev.name}.w`)).filter(v => v != null));
-    const pair = el("div", { class: "chart-pair" }, chartBox("pd-busy", "Active time"), chartBox("pd-rate", "Transfer rate", [["Read", "--series-1"], ["Write", "--series-2"]]));
+    const pair = el("div", { class: "chart-pair" }, chartBox("pd-busy", "Active time", [["Busy", "--good"]]), chartBox("pd-rate", "Transfer rate", [["Read", "--series-1"], ["Write", "--series-2"]]));
     const stats = el("div", { class: "stats" },
       stat("Active time", XB.pct(dev.busy_pct)), stat("Read", XB.rate(dev.read_bps)), stat("Write", XB.rate(dev.write_bps)),
       ...fs.map(f => stat(`Mounted at ${f.mount}`, `${XB.bytes(f.used_bytes)} used`, `of ${XB.bytes(f.total_bytes)}`)),
@@ -186,7 +212,7 @@ window.XB = window.XB || {};
     body.replaceChildren(pair, stats, fs.length ? el("span") : el("p", { class: "hint" }, "No mounted filesystem on this drive."));
     draw("pd-busy", d, [["Busy", "--good", `disk.${dev.name}.busy`]], { floor: 0, ceil: 100, step: 25, area: true, fmt: XB.pct, tickFmt: (v) => v + "%" });
     draw("pd-rate", d, [["Read", "--series-1", `disk.${dev.name}.r`], ["Write", "--series-2", `disk.${dev.name}.w`]],
-      { floor: 0, ceil: niceCeil(peak), step: niceCeil(peak) / 4, fmt: XB.rate, tickFmt: (v) => XB.bytes(v) });
+      { floor: 0, ...byteScale(peak), fmt: XB.rate, tickFmt: byteTick });
     return { title: `Disk · ${dev.name}`, sub: [slot && slot.name, dev.model].filter(Boolean).join(" · ") };
   }
 
@@ -198,7 +224,7 @@ window.XB = window.XB || {};
       stat("Link", dev.up ? "up" : "down"), stat("Interface", dev.iface));
     body.replaceChildren(box, stats);
     draw("pn", d, [["Receive", "--series-1", k + ".rx"], ["Send", "--series-2", k + ".tx"]],
-      { floor: 0, ceil: niceCeil(peak), step: niceCeil(peak) / 4, area: true, fmt: XB.rate, tickFmt: (v) => XB.bytes(v) });
+      { floor: 0, ...byteScale(peak), area: true, fmt: XB.rate, tickFmt: byteTick });
     return { title: NET_NAMES[dev.iface] || dev.iface, sub: dev.iface };
   }
 

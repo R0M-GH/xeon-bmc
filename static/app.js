@@ -72,7 +72,8 @@
     const live = !!bmc.reachable;
     setClass($("bmc-dot"), "dot " + (live ? "live" : "bad"));
     const mode = s.mode === "browser-demo" ? "demo (browser)" : s.mode === "demo" ? "demo" : null;
-    setText($("bmc-text"), mode ? `BMC ${mode}` : `BMC ${live ? "live" : "offline"}${bmc.firmware ? " · fw " + bmc.firmware : ""}`);
+    setText($("bmc-text"), mode ? `BMC ${mode}` : `BMC ${live ? "live" : "offline"}`);
+    setText($("bmc-fw"), !mode && bmc.firmware ? ` · fw ${bmc.firmware}` : "");  // hidden on phones to save room
     setClass($("host-dot"), "dot " + (s.host ? "live" : "bad"));
     setText($("host-text"), s.host ? `Host up ${XB.duration(s.host.uptime_s)}` : "Host agent offline");
     const banner = $("banner");
@@ -242,6 +243,7 @@
       if (!helperSeen) { demoTick = XB.makeBrowserDemo(); render(demoTick()); return schedule(); }
       $("bmc-dot").className = "dot bad";
       $("bmc-text").textContent = "Dashboard helper stopped";
+      $("bmc-fw").textContent = "";
       $("main").classList.add("stale");
     }
     schedule();

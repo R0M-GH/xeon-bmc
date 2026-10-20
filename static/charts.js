@@ -125,12 +125,22 @@ window.XB = window.XB || {};
 
   /* ---------- line chart with crosshair tooltip ---------- */
   const hover = {};  // svgId -> last pointer x, so the readout survives re-renders
+  const ROOM_FOR_END_LABELS = 480;  // narrower charts (phones) show the latest values in the legend
+  // On touch the readout stays after the finger lifts; a tap anywhere else clears it.
+  document.addEventListener("pointerdown", (e) => {
+    if (e.target.closest && e.target.closest(".chart-wrap")) return;
+    Object.keys(hover).forEach(k => delete hover[k]);
+    document.querySelectorAll(".chart-wrap .tooltip").forEach(t => { t.style.display = "none"; });
+    document.querySelectorAll(".chart .crosshair").forEach(c => c.setAttribute("visibility", "hidden"));
+  }, true);
   XB.lineChart = function (svgId, ttId, wrapId, series, opts) {
     const svg = XB.$(svgId), tt = XB.$(ttId), wrap = XB.$(wrapId);
     const { el, sv, css } = XB;
     svg.replaceChildren();
     const W = svg.clientWidth || 600, H = +svg.getAttribute("height");
     const t = opts.t || [];
+    opts = { ...opts, endLabels: opts.endLabels && W >= ROOM_FOR_END_LABELS };
+    svg.dataset.endLabels = opts.endLabels ? "on" : "off";  // perf.js shows legend values when "off"
     // Room on the right for "Name value" end labels, sized to the longest one.
     const lastOf = (vals) => [...vals].reverse().find(v => v != null);
     const labelLen = opts.endLabels ? Math.max(0, ...series.map(s => {
@@ -145,6 +155,10 @@ window.XB = window.XB || {};
     let lo = Math.min(opts.floor, ...valid), hi = Math.max(opts.ceil, ...valid);
     const step = opts.step || 20;
     lo = Math.floor(lo / step) * step; hi = Math.ceil(hi / step) * step;
+    const tickText = (v) => opts.tickFmt ? opts.tickFmt(v) : String(v);
+    let longest = 0;
+    for (let v = lo; v <= hi; v += step) longest = Math.max(longest, tickText(v).length);
+    pad.l = Math.max(pad.l, Math.round(longest * 6.8 + 12));  // room for "200 KiB"
     const t0 = t[0], t1 = t[t.length - 1];
     const x = (v) => pad.l + (W - pad.l - pad.r) * ((v - t0) / Math.max(1, t1 - t0));
     const y = (v) => pad.t + (H - pad.t - pad.b) * (1 - (v - lo) / (hi - lo));
@@ -152,7 +166,7 @@ window.XB = window.XB || {};
       svg.appendChild(sv("line", { x1: pad.l, x2: W - pad.r, y1: y(v), y2: y(v),
         stroke: v === lo ? css("--axis") : css("--grid"), "stroke-width": 1 }));
       svg.appendChild(sv("text", { x: pad.l - 6, y: y(v) + 4, "text-anchor": "end", class: "tick" },
-        opts.tickFmt ? opts.tickFmt(v) : String(v)));
+        tickText(v)));
     }
     const span = t1 - t0;
     svg.appendChild(sv("text", { x: pad.l, y: H - 4, class: "tick" },
@@ -196,7 +210,7 @@ window.XB = window.XB || {};
         svg.appendChild(sv("text", { x: ex + 12, y: ly + 4, class: "end-label" }, `${e.s.name} ${opts.fmt(e.v)}`));
       });
     }
-    const cross = sv("line", { y1: pad.t, y2: H - pad.b, stroke: css("--axis"), "stroke-width": 1, visibility: "hidden" });
+    const cross = sv("line", { class: "crosshair", y1: pad.t, y2: H - pad.b, stroke: css("--axis"), "stroke-width": 1, visibility: "hidden" });
     svg.appendChild(cross);
     const hit = sv("rect", { x: pad.l, y: 0, width: Math.max(0, W - pad.l - pad.r), height: H, fill: "transparent",
       tabindex: 0, "data-fkey": "chart-" + svgId });
@@ -219,8 +233,10 @@ window.XB = window.XB || {};
       tt.style.top = "4px";
     };
     const hide = () => { tt.style.display = "none"; cross.setAttribute("visibility", "hidden"); };
-    hit.addEventListener("pointermove", (e) => { hover[svgId] = e.offsetX; show(e.offsetX); });
-    hit.addEventListener("pointerleave", () => { delete hover[svgId]; hide(); });
+    const track = (e) => { hover[svgId] = e.offsetX; show(e.offsetX); };
+    hit.addEventListener("pointerdown", track);  // a tap on a phone
+    hit.addEventListener("pointermove", track);  // mouse hover, or a finger sliding sideways
+    hit.addEventListener("pointerleave", (e) => { if (e.pointerType === "touch") return; delete hover[svgId]; hide(); });
     hit.addEventListener("focus", () => show(x(t1)));
     hit.addEventListener("blur", hide);
     if (hover[svgId] != null) show(hover[svgId]);

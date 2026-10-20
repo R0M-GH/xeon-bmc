@@ -90,7 +90,7 @@ window.XB = window.XB || {};
       ["Load avg", XB.hasLoad(host) ? host.load.join(" · ") : null], ["Memory", host ? `${XB.bytes(host.memory.used_bytes)} of ${XB.bytes(host.memory.total_bytes)} used` : null]]));
     out.push(specs([["BIOS", sys.bios], ["BMC firmware", (s.bmc || {}).firmware], ["Kernel", host && host.kernel],
       ["Data source", s.mode === "live" ? "IPMI over LAN, read-only account" : "simulated"]]));
-    out.push(hint("Click any part on the board for details."));
+    out.push(hint("Select any part on the board for details."));
   }
 
   /* ---------- per part ---------- */

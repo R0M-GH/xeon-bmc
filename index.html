@@ -43,7 +43,7 @@
   <button type="button" class="chip chip-btn" id="chip-health" title="Open the Health tab"><span id="health-text">Health</span></button>
   <a class="chip chip-btn" id="chip-bmc" href="https://192.168.137.50/" target="_blank" rel="noopener noreferrer"
      title="Open the BMC web page (remote console, fan mode). Reached through the Jetson's subnet route.">
-    <span class="dot" id="bmc-dot"></span><span id="bmc-text">BMC</span>
+    <span class="dot" id="bmc-dot"></span><span><span id="bmc-text">BMC</span><span class="chip-more" id="bmc-fw"></span></span>
     <svg class="ext" viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M8 4H4v12h12v-4M11 3h6v6M17 3l-8 8"/></svg>
   </a>
   <button type="button" class="chip chip-btn" id="chip-host" title="Open Performance"><span class="dot" id="host-dot"></span><span id="host-text">Host</span></button>
@@ -78,7 +78,6 @@
         <span>cool <i class="heatbar"></i> hot</span>
         <span class="muted">ring = CPU load</span>
       </div>
-      <p class="pan-hint">Swipe the board sideways to see all of it. Tap a part for details.</p>
     </section>
     <section class="card span-4 detail" aria-labelledby="h-detail">
       <h2 id="h-detail">Details <button class="aside filters-btn icon-btn hidden" id="detail-reset" type="button" style="height:24px;font-size:11px">Overview</button></h2>

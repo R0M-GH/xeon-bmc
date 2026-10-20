@@ -24,7 +24,9 @@ workstation. Python standard library + one `ipmitool` binary, plain JS, no build
   `/api/history`), `app.js` header/power menu/health/settings/polling, `charts.js` shared
   helpers, `demo.js` the in-browser simulation (`?demo`, or when no helper answers).
   `#cpu2` / `#slot-6` style hashes preselect a board part; `?range=24h` presets the charts.
-  Phones (≤700 px): compact header, tabs as a bottom bar, the board pans sideways.
+  Phones (≤700 px): compact header, tabs as a bottom bar, and a portrait board drawing
+  (`TALL` in `board.js`, rebuilt when the width crosses 700 px). Up to 900 px the Performance
+  resources are a sideways strip; charts under 480 px wide put latest values in the legend.
   Icons and `static/manifest.webmanifest` make it installable to a home screen; regenerate
   the PNGs with `python3 tools/make_icons.py` (dev-only, needs Pillow) and keep
   `static/icon.svg` in step by hand. New static files must be added to `web.STATIC_FILES`.

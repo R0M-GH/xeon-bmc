@@ -25,9 +25,18 @@ window.XB = window.XB || {};
   // headers run down the right edge below the NVMe connectors.
   const FAN_POS = { FAN1: [275, 38, 16, "below"], FAN5: [675, 38, 16, "below"], FAN2: [962, 318, 10, "left"],
     FAN3: [962, 346, 10, "left"], FAN4: [962, 374, 10, "left"], FAN6: [962, 402, 10, "left"], FANA: [962, 430, 10, "left"] };
+  // Phones get a portrait board instead of a wide one to pan: CPU2 drawn under CPU1, the
+  // slots and chips below both, bigger text (sizes in style.css under svg.board.tall).
+  const PHONE = matchMedia("(max-width: 700px)");
+  const TALL = Object.freeze({
+    W: 580, H: 1150,
+    cpu2Shift: "translate(-400 390)",
+    fans: { FAN1: [275, 38, 16, "below"], FAN5: [275, 428, 16, "below"], FAN2: [536, 318, 12, "left"],
+      FAN3: [536, 348, 12, "left"], FAN4: [536, 378, 12, "left"], FAN6: [536, 408, 12, "left"], FANA: [536, 438, 12, "left"] },
+  });
 
   const parts = {};   // id -> { g, title, kind, refs }
-  let svg, tip, selected = null, onSelect = () => {};
+  let svg, tip, tall = false, selected = null, onSelect = () => {};
 
   function part(id, kind, title, cls, attrs = {}) {
     const g = XB.sv("g", Object.assign({ class: `part ${cls}`, tabindex: 0, role: "button",
@@ -36,17 +45,22 @@ window.XB = window.XB || {};
     return g;
   }
 
-  function build(container) {
+  function build(container, isTall) {
     const { sv } = XB;
-    svg = sv("svg", { class: "board", viewBox: "0 0 1000 660", role: "group",
+    tall = isTall;
+    const W = tall ? TALL.W : 1000, H = tall ? TALL.H : 660;
+    svg = sv("svg", { class: "board" + (tall ? " tall" : ""), viewBox: `0 0 ${W} ${H}`, role: "group",
       "aria-label": "Motherboard: click a component for details" });
-    svg.appendChild(sv("rect", { class: "pcb", x: 10, y: 10, width: 980, height: 640, rx: 18 }));
-    [[34, 34], [966, 640 - 14], [34, 626], [480, 394]].forEach(([x, y]) =>
+    svg.appendChild(sv("rect", { class: "pcb", x: 10, y: 10, width: W - 20, height: H - 20, rx: 18 }));
+    (tall ? [[546, 34], [40, 780], [546, H - 34]] : [[34, 34], [966, 640 - 14], [34, 626], [480, 394]]).forEach(([x, y]) =>
       svg.appendChild(sv("circle", { class: "hole", cx: x, cy: y, r: 7 })));
-    ["M60 60 H90 V420 H690", "M60 108 H80 V610 H640", "M350 245 H500", "M182 400 H780 V430",
-     "M640 470 H690"].forEach(d => svg.appendChild(sv("path", { class: "trace", d })));
-    svg.appendChild(sv("text", { class: "silk big", x: 80, y: 636 }, "SUPERMICRO X11DAi-N"));
-    svg.appendChild(sv("text", { class: "silk", x: 330, y: 636 }, "layout approximate · click a part"));
+    (tall ? ["M60 60 H90 V790 H500", "M350 245 H470", "M60 108 H80 V990"]
+      : ["M60 60 H90 V420 H690", "M60 108 H80 V610 H640", "M350 245 H500", "M182 400 H780 V430", "M640 470 H690"])
+      .forEach(d => svg.appendChild(sv("path", { class: "trace", d })));
+    svg.appendChild(sv("text", { class: "silk big", x: tall ? 24 : 80, y: H - 24 }, "SUPERMICRO X11DAi-N"));
+    svg.appendChild(tall
+      ? sv("text", { class: "silk", x: W - 24, y: H - 24, "text-anchor": "end" }, "tap a part for details")
+      : sv("text", { class: "silk", x: 330, y: 636 }, "layout approximate · click a part"));
 
     buildIO(); buildSockets(); buildFans(); buildLower();
     container.appendChild(svg);
@@ -89,10 +103,11 @@ window.XB = window.XB || {};
     const { sv } = XB;
     [["cpu1", "P1", 100], ["cpu2", "P2", 500]].forEach(([id, cpu, gx]) => {
       const n = id.slice(-1);
+      const layer = tall && id === "cpu2" ? svg.appendChild(sv("g", { transform: TALL.cpu2Shift })) : svg;
       // memory VRMs above the DIMM banks, CPU VRM between them
-      vrm(`vrm-${cpu.toLowerCase()}abc`, `VRM${cpu}ABC Temp`, `Memory VRM ${cpu} A/B/C`, gx, 74, 82, 30);
-      vrm(`vrm-${cpu.toLowerCase()}def`, `VRM${cpu}DEF Temp`, `Memory VRM ${cpu} D/E/F`, gx + 268, 74, 82, 30);
-      vrm(`vrm-cpu${n}`, `VRMCpu${n} Temp`, `CPU${n} VRM`, gx + 115, 118, 120, 32);
+      vrm(layer, `vrm-${cpu.toLowerCase()}abc`, `VRM${cpu}ABC Temp`, `Memory VRM ${cpu} A/B/C`, gx, 74, 82, 30);
+      vrm(layer, `vrm-${cpu.toLowerCase()}def`, `VRM${cpu}DEF Temp`, `Memory VRM ${cpu} D/E/F`, gx + 268, 74, 82, 30);
+      vrm(layer, `vrm-cpu${n}`, `VRMCpu${n} Temp`, `CPU${n} VRM`, gx + 115, 118, 120, 32);
       [[LEFT_BANK, gx], [RIGHT_BANK, gx + 268]].forEach(([bank, bx]) => bank.forEach((slot, i) => {
         const did = `dimm-${cpu}-${slot}`;
         const g = part(did, "dimm", `${cpu}-DIMM${slot}`, "dimm");
@@ -101,7 +116,7 @@ window.XB = window.XB || {};
         const cap = sv("rect", { class: "cap", x: x + 2, y: 165, width: 12, height: 10, rx: 2, fill: "transparent" });
         g.append(body, cap, sv("text", { class: "silk", x: x + 8, y: 388, "text-anchor": "middle" }, slot));
         Object.assign(parts[did].refs, { body, cap, cpu, slot });
-        svg.appendChild(g);
+        layer.appendChild(g);
       }));
       const g = part(id, "cpu", `CPU${n} · socket ${cpu}`, "socket");
       const cx = gx + 175, cy = 262;
@@ -112,16 +127,16 @@ window.XB = window.XB || {};
       const track = sv("circle", { class: "ring-track", cx, cy, r: 50 });
       const ring = sv("circle", { class: "ring", cx, cy, r: 50, stroke: `var(--series-${n})`,
         "stroke-dasharray": C.toFixed(1), "stroke-dashoffset": C.toFixed(1), transform: `rotate(-90 ${cx} ${cy})` });
-      const temp = sv("text", { class: "val inv", x: cx, y: cy + 2, "text-anchor": "middle", style: "font-size:24px" }, "—");
-      const util = sv("text", { class: "val small inv", x: cx, y: cy + 22, "text-anchor": "middle" }, "");
+      const temp = sv("text", { class: "val inv cpu-temp", x: cx, y: cy + (tall ? 6 : 2), "text-anchor": "middle" }, "—");
+      const util = sv("text", { class: "val small inv", x: cx, y: cy + (tall ? 28 : 22), "text-anchor": "middle" }, "");
       g.append(halo, body, ihs, track, ring, temp, util,
         sv("text", { class: "silk big", x: gx + 175, y: 362, "text-anchor": "middle" }, `CPU${n}`));
       Object.assign(parts[id].refs, { halo, ring, temp, util, C });
-      svg.appendChild(g);
+      layer.appendChild(g);
     });
   }
 
-  function vrm(id, sensor, title, x, y, w, h) {
+  function vrm(layer, id, sensor, title, x, y, w, h) {
     const { sv } = XB;
     const g = part(id, "vrm", title, "vrm");
     const heat = sv("rect", { class: "heatfill", x: x - 3, y: y - 3, width: w + 6, height: h + 6, rx: 6, fill: "transparent", opacity: 0.5 });
@@ -129,12 +144,12 @@ window.XB = window.XB || {};
     const val = sv("text", { class: "val small", x: x + w / 2, y: y + h / 2 + 4, "text-anchor": "middle" }, "VRM");
     g.append(heat, body, val);
     Object.assign(parts[id].refs, { heat, val, sensor });
-    svg.appendChild(g);
+    layer.appendChild(g);
   }
 
   function buildFans() {
     const { sv } = XB;
-    Object.entries(FAN_POS).forEach(([name, [cx, cy, r, side]]) => {
+    Object.entries(tall ? TALL.fans : FAN_POS).forEach(([name, [cx, cy, r, side]]) => {
       const id = "fan-" + name;
       const g = part(id, "fan", name, "fan");
       const frame = sv("circle", { class: "frame body", cx, cy, r });
@@ -154,25 +169,33 @@ window.XB = window.XB || {};
 
   function buildLower() {
     const { sv } = XB;
+    // Phones: every slot full width (room for the bigger text), chips in a row underneath.
+    const sx = tall ? 24 : 100, sy = tall ? 800 : 424, pitch = tall ? 32 : 30, sh = tall ? 22 : 18;
     for (let i = 0; i < SLOT_COUNT; i++) {  // drawn top to bottom: SLOT6 ... SLOT1
-      const n = SLOT_COUNT - i, card = CONFIG.slots[n], id = `slot-${n}`, y = 424 + i * 30;
-      const w = card && card.width === "x8" ? 330 : 540;
+      const n = SLOT_COUNT - i, card = CONFIG.slots[n], id = `slot-${n}`, y = sy + i * pitch;
+      const w = tall ? 532 : card && card.width === "x8" ? 330 : 540;
       const g = part(id, "pcie", card ? `SLOT${n} · ${card.name}` : `PCIe SLOT${n}`, "slot" + (card ? ` occupied ${card.kind}` : ""));
-      const val = sv("text", { class: "silk", x: 100 + w - 8, y: y + 13, "text-anchor": "end" }, "");
-      g.append(sv("rect", { class: "body", x: 100, y, width: w, height: 18, rx: 3 }),
-        sv("text", { class: "silk" + (card ? " strong" : ""), x: 108, y: y + 13 }, card ? `SLOT${n} · ${card.name}` : `SLOT${n}`), val);
+      const val = sv("text", { class: "silk", x: sx + w - 8, y: y + sh - 5, "text-anchor": "end" }, "");
+      g.append(sv("rect", { class: "body", x: sx, y, width: w, height: sh, rx: 3 }),
+        sv("text", { class: "silk" + (card ? " strong" : ""), x: sx + 8, y: y + sh - 5 }, card ? `SLOT${n} · ${card.name}` : `SLOT${n}`), val);
       Object.assign(parts[id].refs, { n, card, val });
       svg.appendChild(g);
     }
-    chip("bmc", "BMC · ASPEED AST2500", 690, 428, 90, 64, "AST2500");
-    chip("pch", "PCH · Intel C621", 800, 428, 110, 84, "C621");
+    if (tall) {
+      chip("bmc", "BMC · ASPEED AST2500", 24, 1004, 130, 76, "AST2500");
+      chip("pch", "PCH · Intel C621", 170, 1004, 130, 90, "C621");
+    } else {
+      chip("bmc", "BMC · ASPEED AST2500", 690, 428, 90, 64, "AST2500");
+      chip("pch", "PCH · Intel C621", 800, 428, 110, 84, "C621");
+    }
+    const [mx, my, mw, mh] = tall ? [316, 1004, 240, 24] : [690, 548, 250, 18];
     const m2 = part("m2", "m2", "M.2 slot", "slot");
-    m2.append(sv("rect", { class: "body", x: 690, y: 548, width: 250, height: 18, rx: 3 }));
-    const m2v = sv("text", { class: "silk", x: 698, y: 561 }, "M.2");
+    m2.append(sv("rect", { class: "body", x: mx, y: my, width: mw, height: mh, rx: 3 }));
+    const m2v = sv("text", { class: "silk", x: mx + 8, y: my + mh - 5 }, "M.2");
     m2.appendChild(m2v); parts.m2.refs.val = m2v;
     svg.appendChild(m2);
-    sensorDot("sys", "System Temp", "System temperature sensor", 470, 404);
-    sensorDot("periph", "Peripheral Temp", "Peripheral temperature sensor", 660, 610);
+    sensorDot("sys", "System Temp", "System temperature sensor", ...(tall ? [40, 420] : [470, 404]));
+    sensorDot("periph", "Peripheral Temp", "Peripheral temperature sensor", ...(tall ? [330, 1060] : [660, 610]));
   }
 
   function chip(id, title, x, y, w, h, lbl) {
@@ -297,7 +320,17 @@ window.XB = window.XB || {};
     CONFIG,
     diskForSlot,
     slotForDisk,
-    init(container, cb) { onSelect = cb; build(container); },
+    init(container, cb) {
+      onSelect = cb;
+      build(container, PHONE.matches);
+      PHONE.addEventListener("change", () => {  // crossed the phone breakpoint (rotation, resize)
+        container.replaceChildren();
+        Object.keys(parts).forEach(k => delete parts[k]);
+        build(container, PHONE.matches);
+        if (selected && parts[selected]) parts[selected].g.classList.add("selected");
+        if (XB.rerender) XB.rerender();
+      });
+    },
     update,
     select,
     meta: (id) => parts[id] && { title: parts[id].title, kind: parts[id].kind, refs: parts[id].refs, summary: parts[id].summary },
