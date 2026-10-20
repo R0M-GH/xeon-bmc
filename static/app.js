@@ -1,7 +1,7 @@
 /* Page core: preferences, header (power menu, status pills), Health tab, settings, polling. */
 "use strict";
 (function (XB) {
-  const { $, el } = XB;
+  const { $, el, setText } = XB;
   const PREFS_KEY = "xeon-bmc-prefs";
   const DEFAULT_PREFS = Object.freeze({ theme: "system", units: "C", refresh: 1, eventFilter: "all", tab: "board",
     range: "10m", perfItem: "cpu", procGroup: true, procSort: { key: "cpu_pct", dir: -1 } });
@@ -52,27 +52,35 @@
   }
 
   /* ---------- header ---------- */
+  // Same idea as XB.setText: skip writes that change nothing (see the note there).
+  const setClass = (node, cls) => { if (node.className !== cls) node.className = cls; };
   function renderHeader(s) {
     const sys = s.system || {}, bmc = s.bmc || {};
-    $("subtitle").textContent = [sys.manufacturer, sys.model].filter(Boolean).join(" ") || "Supermicro BMC";
+    setText($("subtitle"), [sys.manufacturer, sys.model].filter(Boolean).join(" ") || "Supermicro BMC");
     const power = sys.power;
-    $("power-btn").dataset.state = power === "On" ? "on" : power === "Off" ? "off" : "unknown";
-    $("power-text").textContent = power === "On" ? "Running" : power === "Off" ? "Off" : "Power ?";
+    const state = power === "On" ? "on" : power === "Off" ? "off" : "unknown";
+    if ($("power-btn").dataset.state !== state) $("power-btn").dataset.state = state;
+    setText($("power-text"), power === "On" ? "Running" : power === "Off" ? "Off" : "Power ?");
     const open = (s.events || []).filter(e => { const t = Date.parse(e.time) / 1000; return !isNaN(t) && Date.now() / 1000 - t < DAY && XB.isOpenAlarm(e); });
     const kind = open.length ? (open.some(e => XB.sevKind(e.severity) === "critical") ? "critical" : "warning") : XB.healthKind(sys.health);
-    $("chip-health").replaceChildren(XB.pillIcon(kind), el("span", {},
-      open.length ? `${open.length} open alarm${open.length > 1 ? "s" : ""}` : sys.health ? `Health ${sys.health}` : "Health unknown"));
+    const healthLabel = open.length ? `${open.length} open alarm${open.length > 1 ? "s" : ""}` : sys.health ? `Health ${sys.health}` : "Health unknown";
+    const chip = $("chip-health");
+    if (chip.dataset.shown !== kind + "|" + healthLabel) {
+      chip.dataset.shown = kind + "|" + healthLabel;
+      chip.replaceChildren(XB.pillIcon(kind), el("span", {}, healthLabel));
+    }
     const live = !!bmc.reachable;
-    $("bmc-dot").className = "dot " + (live ? "live" : "bad");
+    setClass($("bmc-dot"), "dot " + (live ? "live" : "bad"));
     const mode = s.mode === "browser-demo" ? "demo (browser)" : s.mode === "demo" ? "demo" : null;
-    $("bmc-text").textContent = mode ? `BMC ${mode}` : `BMC ${live ? "live" : "offline"}${bmc.firmware ? " · fw " + bmc.firmware : ""}`;
-    $("host-dot").className = "dot " + (s.host ? "live" : "bad");
-    $("host-text").textContent = s.host ? `Host up ${XB.duration(s.host.uptime_s)}` : "Host agent offline";
+    setText($("bmc-text"), mode ? `BMC ${mode}` : `BMC ${live ? "live" : "offline"}${bmc.firmware ? " · fw " + bmc.firmware : ""}`);
+    setClass($("host-dot"), "dot " + (s.host ? "live" : "bad"));
+    setText($("host-text"), s.host ? `Host up ${XB.duration(s.host.uptime_s)}` : "Host agent offline");
     const banner = $("banner");
-    banner.style.display = !live && bmc.error ? "block" : "none";
-    banner.textContent = !live && bmc.error ? "Can't reach the BMC: " + bmc.error : "";
+    const display = !live && bmc.error ? "block" : "none";
+    if (banner.style.display !== display) banner.style.display = display;
+    setText(banner, !live && bmc.error ? "Can't reach the BMC: " + bmc.error : "");
     $("main").classList.toggle("stale", !live);
-    $("board-aside").textContent = `updated ${new Date((s.ts || 0) * 1000).toLocaleTimeString([], { hour12: false })}`;
+    setText($("board-aside"), `updated ${new Date((s.ts || 0) * 1000).toLocaleTimeString([], { hour12: false })}`);
   }
 
   /* ---------- power menu ---------- */
@@ -309,7 +317,7 @@
     $("confirm-ok").addEventListener("click", runPending);
     matchMedia("(prefers-color-scheme: light)").addEventListener("change", () => { if (prefs.theme === "system") applyPrefs(); });
     window.addEventListener("resize", () => { if (last) render(last); });
-    setInterval(() => { $("clock").textContent = new Date().toLocaleTimeString([], { hour12: false }); }, 250);
+    setInterval(() => setText($("clock"), new Date().toLocaleTimeString([], { hour12: false })), 250);
     const query = new URLSearchParams(location.search);
     if (query.has("demo")) demoTick = XB.makeBrowserDemo();
     if (XB.RANGES[query.get("range")]) prefs = { ...prefs, range: query.get("range") };  // e.g. ?range=24h#performance

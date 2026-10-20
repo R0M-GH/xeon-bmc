@@ -202,6 +202,8 @@ window.XB = window.XB || {};
     return h == null ? "transparent" : `var(--heat-${h})`;
   }
 
+  // Polls repeat mostly the same values; writing them again only makes the browser redo work.
+  const setAttr = (n, k, v) => { if (n.getAttribute(k) !== v) n.setAttribute(k, v); };
   function update(s) {
     if (!svg) return;
     const temps = Object.fromEntries((s.temps || []).map(t => [t.name, t]));
@@ -212,11 +214,11 @@ window.XB = window.XB || {};
 
     ["cpu1", "cpu2"].forEach((id, i) => {
       const p = parts[id], t = temps[`CPU${i + 1} Temp`], sock = sockets[i];
-      p.refs.temp.textContent = t ? XB.temp(t.c, false) : (on ? "—" : "off");
-      p.refs.halo.setAttribute("fill", t ? heatColor(t.c, t.warn) : "transparent");
+      XB.setText(p.refs.temp, t ? XB.temp(t.c, false) : (on ? "—" : "off"));
+      setAttr(p.refs.halo, "fill", t ? heatColor(t.c, t.warn) : "transparent");
       const pct = sock ? sock.pct : 0;
-      p.refs.ring.setAttribute("stroke-dashoffset", (p.refs.C * (1 - pct / 100)).toFixed(1));
-      p.refs.util.textContent = sock ? `${XB.pct(pct)} load` : "";
+      setAttr(p.refs.ring, "stroke-dashoffset", (p.refs.C * (1 - pct / 100)).toFixed(1));
+      XB.setText(p.refs.util, sock ? `${XB.pct(pct)} load` : "");
       const fan = fans[CONFIG.cpuFans[id]];
       p.summary = [t ? XB.temp(t.c) : "no reading", sock ? `${XB.pct(pct)} load` : null,
         fan ? `${CONFIG.cpuFans[id]} ${Math.round(fan.rpm)} RPM` : null].filter(Boolean).join(" · ");
@@ -224,17 +226,17 @@ window.XB = window.XB || {};
     Object.entries(slots).forEach(([id, m]) => {
       const p = parts[id];
       if (!p) return;
-      p.refs.body.setAttribute("class", "body " + m.kind);
-      p.refs.cap.setAttribute("fill", m.temp != null ? heatColor(m.temp, 80) : "transparent");
+      setAttr(p.refs.body, "class", "body " + m.kind);
+      setAttr(p.refs.cap, "fill", m.temp != null ? heatColor(m.temp, 80) : "transparent");
       const name = { dram: "DRAM", pmem: "Optane PMem", empty: "Empty", fault: "Fault / missing" }[m.kind];
       p.summary = [m.gib ? `${m.gib} GB ${name}` : name, m.temp != null ? XB.temp(m.temp) : null].filter(Boolean).join(" · ");
     });
     Object.values(parts).filter(p => p.kind === "vrm" || p.kind === "sensor").forEach(p => {
       const t = temps[p.refs.sensor];
       const color = t ? heatColor(t.c, t.warn) : "transparent";
-      if (p.refs.heat) p.refs.heat.setAttribute("fill", color);
-      if (p.refs.dot) p.refs.dot.setAttribute("fill", t ? color : "var(--surface-3)");
-      p.refs.val.textContent = t ? XB.temp(t.c, false) : (p.kind === "vrm" ? "VRM" : "");
+      if (p.refs.heat) setAttr(p.refs.heat, "fill", color);
+      if (p.refs.dot) setAttr(p.refs.dot, "fill", t ? color : "var(--surface-3)");
+      XB.setText(p.refs.val, t ? XB.temp(t.c, false) : (p.kind === "vrm" ? "VRM" : ""));
       p.summary = t ? `${XB.temp(t.c)} (warn ${XB.temp(t.warn)})` : "no reading";
     });
     Object.keys(FAN_POS).forEach(name => {
@@ -251,25 +253,25 @@ window.XB = window.XB || {};
       p.summary = f ? `${Math.round(f.rpm)} RPM · ${f.health || "?"}` : "No tachometer reading";
     });
     const pch = temps["PCH Temp"];
-    parts.pch.refs.val.textContent = pch ? XB.temp(pch.c) : "";
-    parts.pch.refs.heat.setAttribute("fill", pch ? heatColor(pch.c, pch.warn) : "transparent");
+    XB.setText(parts.pch.refs.val, pch ? XB.temp(pch.c) : "");
+    setAttr(parts.pch.refs.heat, "fill", pch ? heatColor(pch.c, pch.warn) : "transparent");
     parts.pch.summary = pch ? XB.temp(pch.c) : "no reading";
     const bmc = s.bmc || {};
-    parts.bmc.refs.val.textContent = bmc.firmware ? `fw ${bmc.firmware}` : "";
+    XB.setText(parts.bmc.refs.val, bmc.firmware ? `fw ${bmc.firmware}` : "");
     parts.bmc.summary = bmc.reachable ? `Reachable · fw ${bmc.firmware || "?"}` : "Unreachable";
-    parts.lan1.refs.led.setAttribute("fill", bmc.reachable ? "var(--good)" : "var(--critical)");
+    setAttr(parts.lan1.refs.led, "fill", bmc.reachable ? "var(--good)" : "var(--critical)");
     parts.lan1.summary = bmc.reachable ? "Link up to the Jetson" : "No BMC response";
     const lan2 = host && (host.net || []).find(n => /^eno2|^enp|^eth/.test(n.iface));
-    parts.lan2.refs.led.setAttribute("fill", host ? "var(--good)" : "var(--text-muted)");
+    setAttr(parts.lan2.refs.led, "fill", host ? "var(--good)" : "var(--text-muted)");
     parts.lan2.summary = lan2 ? `↓ ${XB.rate(lan2.rx_bps)} ↑ ${XB.rate(lan2.tx_bps)}` : (host ? "Up" : "Host agent offline");
     parts.vga.summary = "Mirrored by the BMC remote console";
     parts.usb.summary = "—";
     const m2 = temps["M2NVMeSSD Temp"];
-    parts.m2.refs.val.textContent = m2 ? `M.2 · ${XB.temp(m2.c)}` : "M.2 · empty";
+    XB.setText(parts.m2.refs.val, m2 ? `M.2 · ${XB.temp(m2.c)}` : "M.2 · empty");
     parts.m2.summary = m2 ? XB.temp(m2.c) : "Empty (Optane M10 planned)";
     for (let n = 1; n <= SLOT_COUNT; n++) {
       const p = parts[`slot-${n}`], card = p.refs.card, disk = card && card.kind === "nvme" ? diskForSlot(host, card) : null;
-      p.refs.val.textContent = disk ? `R ${XB.rate(disk.read_bps)} · W ${XB.rate(disk.write_bps)}` : "";
+      XB.setText(p.refs.val, disk ? `R ${XB.rate(disk.read_bps)} · W ${XB.rate(disk.write_bps)}` : "");
       p.summary = !card ? "Empty" : disk ? `${disk.name} · R ${XB.rate(disk.read_bps)} · W ${XB.rate(disk.write_bps)} · ${XB.pct(disk.busy_pct)} busy`
         : card.kind === "nvme" ? (host ? "Not seen by the OS" : "Host agent offline") : card.name;
     }

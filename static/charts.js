@@ -17,6 +17,9 @@ window.XB = window.XB || {};
     return n;
   };
   XB.$ = (id) => document.getElementById(id);
+  // Only touch the DOM when the text really changed: rewriting identical text on every poll
+  // makes some browsers re-shape it, and the header visibly twitches.
+  XB.setText = function (node, text) { if (node.textContent !== text) node.textContent = text; };
   XB.css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
   /* ---------- formatting ---------- */
