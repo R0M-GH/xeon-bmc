@@ -10,6 +10,7 @@
 # - installs and starts the xeon-bmc systemd service (127.0.0.1:8765), polling the
 #   xeon's host agent (AGENT_URL) and with machine controls on (ENABLE_CONTROLS=0 to turn off)
 # - shows the Terminal tab for the xeon's web terminal (TERM_URL; ENABLE_TERM=0 to hide it)
+# - shows the System tab for the xeon's admin API (ADMIN_URL, COCKPIT_URL; ENABLE_ADMIN=0 to hide it)
 # - publishes it to the tailnet only with `tailscale serve` on HTTPS port 8443
 #   (port 443 is left alone; T3 Code uses it). Never Funnel.
 set -euo pipefail
@@ -71,6 +72,14 @@ if [ "${ENABLE_TERM:-1}" = "1" ]; then
   TERM_URL="${TERM_URL:-wss://xeon.${TS_NAME#*.}:8767/term}"
   EXTRA_ARGS="${EXTRA_ARGS:+$EXTRA_ARGS }--term-url $TERM_URL"
   echo "==> Terminal tab on: $TERM_URL"
+fi
+# The xeon's admin API (deploy/install-xeon-admin.sh) for the System tab, and Cockpit for
+# its links. Like the terminal, the browser talks to the xeon directly.
+if [ "${ENABLE_ADMIN:-1}" = "1" ]; then
+  ADMIN_URL="${ADMIN_URL:-https://xeon.${TS_NAME#*.}:8768}"
+  COCKPIT_URL="${COCKPIT_URL:-https://xeon.${TS_NAME#*.}:9090}"
+  EXTRA_ARGS="${EXTRA_ARGS:+$EXTRA_ARGS }--admin-url $ADMIN_URL --cockpit-url $COCKPIT_URL"
+  echo "==> System tab on: $ADMIN_URL (Cockpit links: $COCKPIT_URL)"
 fi
 cat > "$CONF_DIR/config" <<EOF
 BMC_HOST=$BMC_HOST

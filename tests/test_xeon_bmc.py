@@ -121,11 +121,11 @@ class LiveLoopTests(unittest.TestCase):
 
 
 class HostCheckTests(unittest.TestCase):
-    allowed = frozenset(xb.LOCAL_HOSTS | {"rom-jetson.tail1d863d.ts.net"})
+    allowed = frozenset(xb.LOCAL_HOSTS | {"rom-jetson.tail0000.ts.net"})
 
     def test_accepts_local_and_allowed(self):
         for h in ("127.0.0.1:8765", "localhost", "[::1]:8765", "LOCALHOST:8765",
-                  "rom-jetson.tail1d863d.ts.net", "rom-jetson.tail1d863d.ts.net."):
+                  "rom-jetson.tail0000.ts.net", "rom-jetson.tail0000.ts.net."):
             self.assertTrue(xb.host_allowed(h, self.allowed), h)
 
     def test_rejects_other_names(self):
@@ -263,9 +263,17 @@ class TerminalConfigTests(unittest.TestCase):
         self.assertEqual(web.term_origin("wss://Xeon.example.ts.net:8767/term"), "wss://xeon.example.ts.net:8767")
         self.assertEqual(web.term_origin("ws://127.0.0.1:8798/term"), "ws://127.0.0.1:8798")
         for bad in ("", "https://xeon.example/term", "wss://", "wss://u:p@xeon/term", "wss://xeon/term?x=1",
-                    "wss://xeon/term; script-src *", "javascript:alert(1)"):
+                    "wss://xeon/term; script-src *", "javascript:alert(1)", "ws://xeon.example.ts.net:8767/term"):
             with self.assertRaises(ValueError, msg=bad):
                 web.term_origin(bad)
+
+    def test_admin_origin_needs_tls_unless_local(self):
+        import web
+        self.assertEqual(web.admin_origin("https://xeon.example.ts.net:8768"), "https://xeon.example.ts.net:8768")
+        self.assertEqual(web.admin_origin("http://127.0.0.1:8799"), "http://127.0.0.1:8799")
+        for bad in ("http://xeon.example.ts.net:8768", "wss://xeon.example:8768", "https://xeon/x?y=1"):
+            with self.assertRaises(ValueError, msg=bad):
+                web.admin_origin(bad)
 
     def test_csp_adds_the_terminal_origin_to_connect_src_only(self):
         import web

@@ -1,0 +1,363 @@
+"""Tests for agent/xeon_admin.py and agent/xeon_admin_helper.py. Standard library only.
+Nothing here runs a real systemctl, apt-get or sudo: those calls are replaced."""
+
+import io
+import json
+import os
+import socket
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from contextlib import redirect_stdout
+from types import SimpleNamespace
+from unittest import mock
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "agent"))
+import xeon_admin as xa  # noqa: E402
+import xeon_admin_helper as helper  # noqa: E402
+
+ORIGIN = "https://rom-jetson.example.ts.net:8443"
+USER = "rom@example.com"
+
+
+class FakeHeaders(dict):
+    def get(self, k, default=None):
+        return super().get(k, default)
+
+
+# --------------------------------------------------------------------------
+# The root helper
+# --------------------------------------------------------------------------
+class HelperPolicy(unittest.TestCase):
+    def test_normal_service_gets_every_verb(self):
+        self.assertEqual(helper.allowed_verbs("docker.service"), ("start", "stop", "restart"))
+
+    def test_templates_need_an_explicit_allow(self):
+        for unit in ("minecraft@survival.service", "modprobe@evil.service", "ifup@eth0.service"):
+            self.assertEqual(helper.allowed_verbs(unit), (), unit)
+        with mock.patch.object(helper, "ALLOWED_TEMPLATES", frozenset({"minecraft@"})):
+            self.assertEqual(helper.allowed_verbs("minecraft@survival.service"), ("start", "stop", "restart"))
+
+    def test_lifelines_can_restart_but_not_stop(self):
+        for unit in ("tailscaled.service", "xeon-admin.service", "ssh.service", "ssh.socket", "cockpit.socket",
+                     "NetworkManager.service"):
+            self.assertEqual(helper.allowed_verbs(unit), ("start", "restart"), unit)
+
+    def test_plumbing_is_never_touched(self):
+        for unit in ("systemd-journald.service", "dbus.service", "polkit.service", "user@1000.service",
+                     "getty@tty1.service", "xeon-admin-job-20261022-010101.service", "debug-shell.service",
+                     "console-getty.service", "rc-local.service", "plymouth-quit.service", "xeon-admin-reboot.timer"):
+            self.assertEqual(helper.allowed_verbs(unit), (), unit)
+
+    def test_bad_names_refused(self):
+        for unit in ("", None, 42, "../etc/passwd.service", "-x.service", "x.target", "a b.service",
+                     "x.service;reboot", "x.service\n", "docker", "x" * 300 + ".service",
+                     "a\\x2db.service", "x.service\x00"):
+            self.assertEqual(helper.allowed_verbs(unit), (), repr(unit))
+
+
+class HelperActions(unittest.TestCase):
+    """main() with root faked and every command recorded instead of run."""
+
+    def call(self, argv, responses=(), euid=0, env=None):
+        calls, answers = [], list(responses)
+
+        def fake_run(cmd, timeout=30):
+            calls.append(cmd)
+            out = answers.pop(0) if answers else ""
+            return SimpleNamespace(returncode=0, stdout=out, stderr="")
+        buf = io.StringIO()
+        with mock.patch.object(helper, "run", fake_run), mock.patch("os.geteuid", return_value=euid), \
+                mock.patch.dict(os.environ, env or {}, clear=False), redirect_stdout(buf):
+            code = helper.main(argv)
+        return code, json.loads(buf.getvalue().strip().splitlines()[-1]), calls
+
+    def test_needs_root(self):
+        code, out, calls = self.call(["reboot"], euid=1000)
+        self.assertEqual((code, out["ok"], calls), (1, False, []))
+
+    @staticmethod
+    def show(unit, load="loaded", path=None):
+        return f"Id={unit}\nLoadState={load}\nFragmentPath={path or '/usr/lib/systemd/system/' + unit}\n"
+
+    def test_restart_checks_the_unit_is_loaded_first(self):
+        code, out, calls = self.call(["unit", "restart", "docker.service"], responses=[self.show("docker.service"), ""])
+        self.assertTrue(out["ok"])
+        self.assertEqual(calls[0], [helper.SYSTEMCTL, "show", "--property=Id,LoadState,FragmentPath", "docker.service"])
+        self.assertEqual(calls[1], [helper.SYSTEMCTL, "--no-ask-password", "restart", "docker.service"])
+
+    def test_unknown_unit_refused(self):
+        code, out, calls = self.call(["unit", "restart", "nope.service"], responses=[self.show("nope.service", "not-found")])
+        self.assertFalse(out["ok"])
+        self.assertEqual(len(calls), 1)
+
+    def test_alias_is_judged_by_the_real_unit(self):
+        # udev.service is an alias of systemd-udevd.service: the alias name passes the name check,
+        # the real one doesn't.
+        _, out, calls = self.call(["unit", "restart", "udev.service"], responses=[self.show("systemd-udevd.service")])
+        self.assertFalse(out["ok"])
+        self.assertEqual(len(calls), 1)
+        _, out, calls = self.call(["unit", "stop", "network-manager.service"],
+                                  responses=[self.show("NetworkManager.service")])
+        self.assertFalse(out["ok"])
+
+    def test_units_outside_system_dirs_refused(self):
+        for path in ("/home/rom/evil.service", "/opt/x/evil.service", "/run/systemd/generator/evil.service", ""):
+            _, out, calls = self.call(["unit", "restart", "evil.service"], responses=[self.show("evil.service", path=path or "-")])
+            self.assertFalse(out["ok"], path)
+            self.assertEqual(len(calls), 1, path)
+
+    def test_policy_enforced_by_the_helper_itself(self):
+        for argv in (["unit", "stop", "tailscaled.service"], ["unit", "restart", "dbus.service"],
+                     ["unit", "mask", "docker.service"], ["unit", "restart", "x.service;reboot"]):
+            code, out, calls = self.call(argv)
+            self.assertFalse(out["ok"], argv)
+            self.assertEqual(calls, [], argv)
+
+    def test_self_restart_does_not_wait(self):
+        _, out, calls = self.call(["unit", "restart", "xeon-admin.service"], responses=[self.show("xeon-admin.service"), ""])
+        self.assertIn("--no-block", calls[1])
+
+    def test_upgrade_starts_a_transient_job(self):
+        _, out, calls = self.call(["upgrade"], responses=["", ""])
+        self.assertTrue(out["ok"])
+        run_argv = calls[1]
+        self.assertEqual(run_argv[0], helper.SYSTEMD_RUN)
+        self.assertTrue(run_argv[1].startswith("--unit=xeon-admin-job-"))
+        self.assertEqual(run_argv[-3:-1], ["_job", "upgrade"])
+        self.assertRegex(out["job"], helper.JOB_ID_RE.pattern)
+
+    def test_only_one_job_at_a_time(self):
+        _, out, calls = self.call(["refresh"], responses=["xeon-admin-job-x.service loaded active running\n"])
+        self.assertFalse(out["ok"])
+        self.assertEqual(len(calls), 1)
+
+    def test_power_is_delayed_so_the_answer_gets_back(self):
+        _, out, calls = self.call(["reboot"], responses=["", "", ""])
+        self.assertTrue(out["ok"])
+        self.assertIn(f"--on-active={helper.POWER_DELAY_S}", calls[2])
+        self.assertEqual(calls[2][-2:], [helper.SYSTEMCTL, "reboot"])
+
+    def test_no_restart_while_updates_install(self):
+        _, out, calls = self.call(["reboot"], responses=["xeon-admin-job-x.service loaded active running\n"])
+        self.assertFalse(out["ok"])
+        self.assertEqual(len(calls), 1)
+
+    def test_no_second_power_action(self):
+        _, out, calls = self.call(["poweroff"], responses=["", "xeon-admin-reboot.timer loaded active waiting\n"])
+        self.assertFalse(out["ok"])
+        self.assertEqual(len(calls), 2)
+
+    def test_job_entry_refuses_sudo_and_bad_ids(self):
+        _, out, _ = self.call(["_job", "upgrade", "20261022-010101"], env={"SUDO_USER": "xeon-admin"})
+        self.assertFalse(out["ok"])
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("SUDO_USER", None)
+            _, out, _ = self.call(["_job", "upgrade", "../../x"])
+        self.assertFalse(out["ok"])
+
+    def test_unknown_action(self):
+        for argv in ([], ["rm", "-rf", "/"], ["unit", "restart"], ["reboot", "now"]):
+            _, out, calls = self.call(argv)
+            self.assertFalse(out["ok"], argv)
+            self.assertEqual(calls, [], argv)
+
+
+# --------------------------------------------------------------------------
+# Parsing
+# --------------------------------------------------------------------------
+UNITS = json.dumps([
+    {"unit": "cron.service", "load": "loaded", "active": "active", "sub": "running", "description": "Cron"},
+    {"unit": "bad.service", "load": "loaded", "active": "failed", "sub": "failed", "description": "Broken"},
+    {"unit": "old.service", "load": "loaded", "active": "inactive", "sub": "dead", "description": "Old"},
+    {"unit": "x.socket", "load": "loaded", "active": "active", "sub": "listening", "description": "not a service"},
+])
+FILES = json.dumps([
+    {"unit_file": "cron.service", "state": "enabled"}, {"unit_file": "spare.service", "state": "disabled"},
+    {"unit_file": "tmpl@.service", "state": "disabled"}, {"unit_file": "masked.service", "state": "masked"},
+])
+APT_SIM = """NOTE: This is only a simulation!
+Reading package lists...
+The following packages have been kept back:
+  linux-image-amd64 firmware-misc
+The following packages will be upgraded:
+  curl tzdata
+Inst curl [8.14.1-2] (8.14.1-2+deb13u1 Debian-Security:13/stable-security [amd64])
+Inst tzdata [2025b-4] (2026a-0+deb13u1 Debian:13.2/stable [all])
+Inst newdep (1.0-1 Debian:13.2/stable [amd64])
+Conf curl (8.14.1-2+deb13u1 Debian-Security:13/stable-security [amd64])
+"""
+
+
+class Parsing(unittest.TestCase):
+    def test_services_merge_sort_and_actions(self):
+        out = xa.parse_services(UNITS, FILES)
+        self.assertEqual([s["name"] for s in out], ["bad.service", "cron.service", "old.service", "spare.service"])
+        cron = out[1]
+        self.assertEqual((cron["enabled"], cron["actions"]), ("enabled", ["start", "stop", "restart"]))
+        self.assertEqual(out[3]["load"], "not-loaded")
+
+    def test_updates(self):
+        pkgs, kept = xa.parse_updates(APT_SIM)
+        self.assertEqual([p["name"] for p in pkgs], ["curl", "newdep", "tzdata"])  # security first
+        self.assertTrue(pkgs[0]["security"])
+        self.assertEqual((pkgs[0]["from"], pkgs[0]["to"]), ("8.14.1-2", "8.14.1-2+deb13u1"))
+        self.assertEqual(pkgs[1]["from"], "")  # a new dependency
+        self.assertEqual(kept, ["linux-image-amd64", "firmware-misc"])
+
+    def test_journal_args(self):
+        argv = xa.journal_args({"priority": ["err"], "since": ["boot"], "unit": ["docker.service"],
+                                "grep": ["a.b (c)"], "limit": ["50"]})
+        self.assertIn("-b", argv)
+        self.assertEqual(argv[argv.index("-p") + 1], "3")
+        self.assertEqual(argv[argv.index("-u") + 1], "docker.service")
+        self.assertEqual(argv[argv.index("-g") + 1], r"a\.b\ \(c\)")  # plain text, not a pattern
+        self.assertEqual(argv[argv.index("-n") + 1], "50")
+
+    def test_journal_args_refuse_bad_input(self):
+        for q in ({"limit": ["0"]}, {"limit": ["5000"]}, {"limit": ["-1"]}, {"priority": ["loud"]},
+                  {"since": ["1y"]}, {"unit": ["--all"]}, {"unit": ["x;y.service"]}, {"grep": ["x" * 300]}):
+            with self.assertRaises(ValueError, msg=q):
+                xa.journal_args(q)
+
+    def test_journal_entries(self):
+        lines = "\n".join([
+            json.dumps({"__REALTIME_TIMESTAMP": "1792600000000000", "PRIORITY": "3", "SYSLOG_IDENTIFIER": "sudo",
+                        "_SYSTEMD_UNIT": "init.scope", "MESSAGE": "hello"}),
+            json.dumps({"__REALTIME_TIMESTAMP": "1792600000000001", "MESSAGE": [104, 105, 255]}),
+            "not json"])
+        out = xa.parse_journal(lines)
+        self.assertEqual(len(out), 2)
+        self.assertEqual((out[0]["p"], out[0]["ident"], out[0]["msg"]), (3, "sudo", "hello"))
+        self.assertEqual(out[1]["msg"], "hi�")
+
+    def test_latest_job(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertIsNone(xa.latest_job(d))
+            for job_id, state in (("20261021-235959", "done"), ("20261022-010101", "running")):
+                with open(os.path.join(d, f"{job_id}.json"), "w") as f:
+                    json.dump({"id": job_id, "state": state}, f)
+            self.assertEqual(xa.latest_job(d)["state"], "running")
+
+
+# --------------------------------------------------------------------------
+# Who may ask, and what
+# --------------------------------------------------------------------------
+class Access(unittest.TestCase):
+    def setUp(self):
+        self.cfg = xa.Config(["xeon.example.ts.net"], [ORIGIN], [USER])
+        self.good = FakeHeaders({"Origin": ORIGIN, "Tailscale-User-Login": USER, "Host": "localhost"})
+
+    def test_checks(self):
+        self.assertIsNone(xa.refusal(self.good, 0, self.cfg))
+        self.assertEqual(xa.refusal(self.good, 1000, self.cfg), "not proxied by tailscaled")
+        self.assertEqual(xa.refusal(FakeHeaders({**self.good, "Origin": "https://evil.example"}), 0, self.cfg),
+                         "origin not allowed")
+        self.assertEqual(xa.refusal(FakeHeaders({**self.good, "Tailscale-User-Login": "x@y"}), 0, self.cfg),
+                         "Tailscale login not allowed")
+        self.assertIsNotNone(xa.refusal(FakeHeaders({**self.good, "Host": "evil.example"}), 0, self.cfg))
+
+    def test_act_validates_before_the_helper(self):
+        admin = xa.Admin()
+        with mock.patch.object(admin, "_helper", side_effect=AssertionError("must not be called")):
+            for body in (None, [], {"action": "shell"}, {"action": "unit", "verb": "stop", "unit": "tailscaled.service"},
+                         {"action": "unit", "verb": "restart", "unit": "systemd-logind.service"}):
+                ok, _, _ = admin.act(body)
+                self.assertFalse(ok, body)
+
+    def test_act_calls_the_helper_and_rate_limits(self):
+        admin = xa.Admin()
+        with mock.patch.object(admin, "_helper", return_value={"ok": True, "message": "done"}) as h:
+            self.assertTrue(admin.act({"action": "unit", "verb": "restart", "unit": "cron.service"})[0])
+            h.assert_called_once_with(["unit", "restart", "cron.service"])
+            ok, msg, _ = admin.act({"action": "reboot"})
+            self.assertFalse(ok)
+            self.assertIn("wait", msg)
+
+    def test_dev_mode_changes_nothing(self):
+        admin = xa.Admin(dev=True)
+        with mock.patch("subprocess.run", side_effect=AssertionError("must not run anything")):
+            ok, msg, extra = admin.act({"action": "upgrade"})
+        self.assertTrue(ok)
+        self.assertIn("simulated", msg)
+        self.assertEqual(admin.job()["id"], extra["job"])
+
+
+class FakeAdmin(xa.Admin):
+    def overview(self):
+        return {"hostname": "x", "dev": False}
+
+    def services(self):
+        return [{"name": "cron.service"}]
+
+
+class Http(unittest.TestCase):
+    """Over a real Unix socket; the test's own uid stands in for tailscaled."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = os.path.join(self.tmp.name, "admin.sock")
+        cfg = xa.Config([], [ORIGIN], [USER], peer_uids=frozenset({os.getuid()}))
+        self.server = xa.unix_server(self.path, xa.make_handler(FakeAdmin(), cfg))
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.tmp.cleanup()
+
+    def request(self, method, path, headers, body=b""):
+        s = socket.socket(socket.AF_UNIX)
+        s.settimeout(5)
+        s.connect(self.path)
+        head = "".join(f"{k}: {v}\r\n" for k, v in headers.items())
+        s.sendall(f"{method} {path} HTTP/1.1\r\nHost: localhost\r\nContent-Length: {len(body)}\r\n{head}\r\n".encode() + body)
+        data = b""
+        while True:
+            chunk = s.recv(65536)
+            if not chunk:
+                break
+            data += chunk
+        s.close()
+        head, _, payload = data.partition(b"\r\n\r\n")
+        lines = head.decode().split("\r\n")
+        hdrs = {k.lower(): v.strip() for k, _, v in (h.partition(":") for h in lines[1:])}
+        return int(lines[0].split()[1]), hdrs, payload
+
+    def good(self, **extra):
+        return {"Origin": ORIGIN, "Tailscale-User-Login": USER, "X-Xeon-Admin": "1", **extra}
+
+    def test_get_with_cors(self):
+        code, hdrs, body = self.request("GET", "/api/overview", self.good())
+        self.assertEqual(code, 200)
+        self.assertEqual(hdrs["access-control-allow-origin"], ORIGIN)
+        self.assertEqual(json.loads(body)["hostname"], "x")
+
+    def test_marker_header_required(self):
+        headers = self.good()
+        del headers["X-Xeon-Admin"]
+        self.assertEqual(self.request("GET", "/api/services", headers)[0], 403)
+
+    def test_other_origin_gets_no_cors_and_no_data(self):
+        code, hdrs, body = self.request("GET", "/api/overview", self.good(Origin="https://evil.example"))
+        self.assertEqual(code, 403)
+        self.assertNotIn("access-control-allow-origin", hdrs)
+        self.assertNotIn(b"hostname", body)
+
+    def test_preflight(self):
+        code, hdrs, _ = self.request("OPTIONS", "/api/action", {"Origin": ORIGIN, "Tailscale-User-Login": USER})
+        self.assertEqual(code, 200)
+        self.assertIn("X-Xeon-Admin", hdrs["access-control-allow-headers"])
+
+    def test_action_needs_json(self):
+        code, _, _ = self.request("POST", "/api/action", self.good(), b"action=reboot")
+        self.assertEqual(code, 400)
+
+    def test_bad_log_query_is_400(self):
+        self.assertEqual(self.request("GET", "/api/logs?limit=99999", self.good())[0], 400)
+
+
+if __name__ == "__main__":
+    unittest.main()

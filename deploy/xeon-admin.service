@@ -1,0 +1,40 @@
+# Xeon admin API for the dashboard's System tab (services, updates, logs, OS restart).
+# Installed on the xeon by install-xeon-admin.sh. Runs as the system user xeon-admin,
+# which can read but not change anything; changes go through the root helper
+# /usr/local/sbin/xeon-admin-helper (one sudo rule, see install-xeon-admin.sh).
+# Listens only on /run/xeon-admin/admin.sock; `tailscale serve` (root) puts it on the
+# tailnet over HTTPS (never Funnel). Never add --dev here (it refuses systemd anyway).
+[Unit]
+Description=Xeon admin API (System tab, unix:/run/xeon-admin/admin.sock)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=xeon-admin
+Group=xeon-admin
+SupplementaryGroups=systemd-journal
+EnvironmentFile=/etc/xeon-admin/config
+RuntimeDirectory=xeon-admin
+RuntimeDirectoryMode=0700
+ExecStart=/usr/bin/python3 /opt/xeon-bmc/xeon_admin.py --listen /run/xeon-admin/admin.sock --allow-host ${ALLOW_HOST} --allow-origin ${ALLOW_ORIGIN} --allow-user ${ALLOW_USER}
+Environment=PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+Restart=on-failure
+RestartSec=10
+
+# A light sandbox. No NoNewPrivileges, CapabilityBoundingSet or ProtectSystem: the sudo
+# rule needs setuid and a writable /run/sudo. The real work (apt, reboot) runs in separate
+# transient units, outside this sandbox.
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

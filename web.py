@@ -30,6 +30,7 @@ STATIC_FILES = {
     "/static/details.js": ("static/details.js", "text/javascript; charset=utf-8"),
     "/static/perf.js": ("static/perf.js", "text/javascript; charset=utf-8"),
     "/static/term.js": ("static/term.js", "text/javascript; charset=utf-8"),
+    "/static/system.js": ("static/system.js", "text/javascript; charset=utf-8"),
     # xterm.js 6.0.0 and its fit addon, unmodified copies (see third_party/xterm/README.md).
     # term.js loads them only when the Terminal tab opens.
     "/static/xterm.js": ("static/xterm.js", "text/javascript; charset=utf-8"),
@@ -61,15 +62,27 @@ def content_security_policy(connect_extra=()):
             "base-uri 'none'; form-action 'none'")
 
 
-def term_origin(url):
+def service_origin(url, schemes):
     """'wss://xeon.example.ts.net:8767/term' -> 'wss://xeon.example.ts.net:8767' (for the CSP).
-    Raises ValueError unless it's a plain ws:// or wss:// URL."""
+    Raises ValueError unless it's a plain URL with one of the given schemes."""
     u = urlsplit(url or "")
-    if u.scheme not in ("ws", "wss") or not u.hostname or u.username or u.password or u.query or u.fragment:
-        raise ValueError("expected ws:// or wss://host[:port]/path")
+    if u.scheme not in schemes or not u.hostname or u.username or u.password or u.query or u.fragment:
+        raise ValueError(f"expected {' or '.join(s + '://' for s in schemes)}host[:port][/path]")
     if any(c in url for c in " ;,'\""):
         raise ValueError("unexpected character in URL")
+    if u.scheme in ("http", "ws") and u.hostname not in ("127.0.0.1", "localhost", "::1"):
+        raise ValueError("only local testing may skip TLS: use https:// or wss://")
     return f"{u.scheme}://{u.netloc.lower()}"
+
+
+def term_origin(url):
+    """The terminal's WebSocket URL -> its origin."""
+    return service_origin(url, ("ws", "wss"))
+
+
+def admin_origin(url):
+    """The admin API's base URL (https://xeon...:8768) -> its origin."""
+    return service_origin(url, ("http", "https"))
 
 
 def split_host(host_header):

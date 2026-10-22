@@ -64,7 +64,7 @@ import agent_client
 import ipmi_source
 from bmc_common import EVENT_LIMIT, SLOT_ORDER, State, fmt_code, post_stage  # noqa: F401
 from demo_source import DemoControls, demo_loop
-from web import LOCAL_HOSTS, host_allowed, make_handler, term_origin  # noqa: F401
+from web import LOCAL_HOSTS, admin_origin, host_allowed, make_handler, term_origin  # noqa: F401
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LOG_FETCH_LIMIT = 30  # max log entries fetched one by one per slow poll
@@ -523,6 +523,11 @@ def main():
     ap.add_argument("--term-url", metavar="URL",
                     help="the xeon's web terminal (agent/xeon_term.py) for the Terminal tab, "
                          "e.g. wss://xeon.<tailnet>.ts.net:8767/term")
+    ap.add_argument("--admin-url", metavar="URL",
+                    help="the xeon's admin API (agent/xeon_admin.py) for the System tab, "
+                         "e.g. https://xeon.<tailnet>.ts.net:8768")
+    ap.add_argument("--cockpit-url", metavar="URL",
+                    help="Cockpit on the xeon, for the System tab's links, e.g. https://xeon.<tailnet>.ts.net:9090")
     ap.add_argument("--demo", action="store_true")
     args = ap.parse_args()
     allowed_hosts = frozenset(LOCAL_HOSTS | {h.strip().lower().rstrip(".")
@@ -530,12 +535,16 @@ def main():
 
     if not args.demo and not args.host:
         ap.error("--host is required (or use --demo)")
-    connect_extra = ()
-    if args.term_url:
-        try:
-            connect_extra = (term_origin(args.term_url),)
-        except ValueError as e:
-            ap.error(f"--term-url: {e}")
+    connect_extra = []
+    for flag, url, check in (("--term-url", args.term_url, term_origin), ("--admin-url", args.admin_url, admin_origin),
+                             ("--cockpit-url", args.cockpit_url, admin_origin)):
+        if url:
+            try:
+                origin = check(url)
+            except ValueError as e:
+                ap.error(f"{flag}: {e}")
+            if flag != "--cockpit-url":  # Cockpit is only linked to, never fetched
+                connect_extra.append(origin)
     if args.check and args.source == "ipmi":
         sys.exit(ipmi_source.run_check(make_ipmi(args)))
     if args.check:
@@ -568,12 +577,14 @@ def main():
     worker.start()
     state.set("controls", ipmi_source.controls_state(controller is not None))
     state.set("term", {"url": args.term_url} if args.term_url else None)
+    state.set("admin", {"url": args.admin_url.rstrip("/"), "cockpit": (args.cockpit_url or "").rstrip("/") or None}
+              if args.admin_url else None)
     if args.agent_url:
         threading.Thread(target=agent_client.agent_loop, daemon=True,
                          args=(state, args.agent_url, max(args.interval, 2.0), stop)).start()
 
     server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(
-        state, allowed_hosts, controller, control_users(args), connect_extra))
+        state, allowed_hosts, controller, control_users(args), tuple(connect_extra)))
     print(f"Xeon BMC running: http://127.0.0.1:{args.port}   (Ctrl+C to quit)")
 
     def shutdown(*_):

@@ -20,6 +20,10 @@ agent, and shows:
 - **Processes**: every process from the host agent, grouped by name, sortable and filterable
 - **Health**: the BMC event log (an alarm and its "cleared" entry show as one row with how long
   it lasted) and the board sensors
+- **System**: services (restart, stop, start, their logs), updates (check, install, watch the
+  output), the system journal, and links into Cockpit. The power menu gains a clean
+  Restart OS / Shut down OS. Shown only when the xeon's admin API is installed
+  (see [docs/system-tab.md](docs/system-tab.md))
 - **Terminal**: a real shell on the xeon in the page (xterm.js), with Esc, Tab, Ctrl and arrow
   keys for phones. Shown only when the xeon's web terminal is installed (see below)
 - **Settings**: theme, units, refresh rate, and links (BMC web page, Cockpit, remote desktop)
@@ -81,6 +85,8 @@ Then open <http://127.0.0.1:8765>. Press F11 for full screen.
 | `--password-file` | Read the BMC password from a file |
 | `--check` | Log in, print whether each read works for this account, exit |
 | `--term-url` | The xeon's web terminal for the Terminal tab, e.g. `wss://xeon.<tailnet>.ts.net:8767/term` |
+| `--admin-url` | The xeon's admin API for the System tab, e.g. `https://xeon.<tailnet>.ts.net:8768` |
+| `--cockpit-url` | Cockpit, for the System tab's links (default: the admin API's host, port 9090) |
 | `--demo` | Simulated data |
 
 ## Run it on the Jetson (always on, over Tailscale)
@@ -194,6 +200,26 @@ tailscaled and login checks (it refuses to run under systemd): `python3 agent/xe
 --dev --port 8767 --allow-origin http://127.0.0.1:8765`, then run the dashboard with
 `--term-url ws://127.0.0.1:8767/term`.
 
+## Admin API (System tab)
+
+`agent/xeon_admin.py` runs on the xeon as the user `xeon-admin`, which can read services,
+updates and the journal but change nothing. Changes go through one root helper,
+`/usr/local/sbin/xeon-admin-helper`, which sudo lets only `xeon-admin` run and which checks
+every argument itself. Same locks as the terminal (Unix socket, tailscaled only, dashboard
+Origin, your Tailscale login), plus CORS. Install on the xeon, then re-run the Jetson
+installer:
+
+```bash
+cd ~/xeon-bmc && sudo ./deploy/install-xeon-admin.sh     # on the xeon (ends with self-checks)
+cd ~/xeon-bmc && sudo ./deploy/install-jetson.sh        # on the Jetson
+```
+
+Every change is logged with who asked: `journalctl -u xeon-admin`. Remove it with
+`sudo ./deploy/install-xeon-admin.sh --uninstall`. Design, rules and open questions:
+[docs/system-tab.md](docs/system-tab.md). Local testing: `python3 agent/xeon_admin.py --dev
+--port 8768 --allow-origin http://127.0.0.1:8765` (reads this machine, changes are simulated),
+then the dashboard with `--admin-url http://127.0.0.1:8768`.
+
 ## Machine controls
 
 Off unless the dashboard runs with `--enable-controls` (the Jetson installer turns it on;
@@ -216,6 +242,8 @@ on the xeon itself.
 ## Safety
 
 - **Read-only by default.** Polling only reads. Power, reset and identify controls exist only with `--enable-controls`, each behind a confirmation. It never changes BMC settings or clears logs.
+- **The System tab changes the OS** (services, updates, restart) through one root helper with a
+  fixed list of actions, behind the same locks as the terminal.
 - **The Terminal tab is full access**, as rom, on purpose. It only appears with `--term-url`,
   and the terminal service has its own locks (see Web terminal).
 - **Local only.** The helper listens on `127.0.0.1` and only answers requests for

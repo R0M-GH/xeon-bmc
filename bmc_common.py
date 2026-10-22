@@ -171,6 +171,7 @@ class State:
             "host_error": None,
             "controls": {"enabled": False, "actions": {}, "destructive": []},
             "term": None,  # {"url": wss://...} when the xeon's web terminal is configured
+            "admin": None,  # {"url": https://..., "cockpit": https://...} for the System tab
         }
         self._short = SeriesTable(CORE_SERIES)
         self._long = SeriesTable(LONG_CORE_SERIES)

@@ -20,6 +20,7 @@
 <script src="static/details.js" defer></script>
 <script src="static/perf.js" defer></script>
 <script src="static/term.js" defer></script>
+<script src="static/system.js" defer></script>
 <script src="static/app.js" defer></script>
 </head>
 <body>
@@ -63,6 +64,7 @@
   <button type="button" role="tab" id="tab-btn-performance" data-tab="performance" aria-controls="tab-performance"><svg class="tab-ico" viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2 15.5l4.5-5 3.5 3 3.5-6 4.5 4"/><path d="M2 18h16"/></svg>Performance</button>
   <button type="button" role="tab" id="tab-btn-processes" data-tab="processes" aria-controls="tab-processes"><svg class="tab-ico" viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h14M3 10h14M3 15h9"/></svg>Processes</button>
   <button type="button" role="tab" id="tab-btn-health" data-tab="health" aria-controls="tab-health"><svg class="tab-ico" viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M1.5 10.5h4l2-5 3.5 9 2-4h5.5"/></svg>Health</button>
+  <button type="button" role="tab" id="tab-btn-system" data-tab="system" aria-controls="tab-system" hidden><svg class="tab-ico" viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="3" width="15" height="5.5" rx="1.5"/><rect x="2.5" y="11.5" width="15" height="5.5" rx="1.5"/><path d="M6 5.75h.5M6 14.25h.5M10 5.75h4.5M10 14.25h4.5"/></svg>System</button>
   <button type="button" role="tab" id="tab-btn-terminal" data-tab="terminal" aria-controls="tab-terminal" hidden><svg class="tab-ico" viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="1.5" y="3" width="17" height="14" rx="2"/><path d="M5 8l3 2.5L5 13M10 13h5"/></svg>Terminal</button>
 </nav>
 
@@ -133,6 +135,23 @@
       <h2 id="h-sensors">Sensors</h2>
       <table><thead><tr><th>Sensor</th><th class="num">Now</th><th class="num">Warn</th></tr></thead><tbody id="sensors"></tbody></table>
     </section>
+  </div>
+
+  <div class="tabpanel sys" id="tab-system" role="tabpanel" aria-labelledby="tab-btn-system" hidden>
+    <section class="card" aria-labelledby="h-sys">
+      <div class="term-bar">
+        <h2 id="h-sys">System</h2>
+        <span class="term-status"><span class="dot" id="sys-dot"></span><span id="sys-text">Connecting…</span></span>
+      </div>
+      <div class="sys-tiles" id="sys-tiles"></div>
+    </section>
+    <div class="sys-nav" role="group" aria-label="System sections">
+      <button type="button" data-view="services">Services</button>
+      <button type="button" data-view="updates">Updates</button>
+      <button type="button" data-view="logs">Logs</button>
+      <button type="button" data-view="cockpit">Cockpit</button>
+    </div>
+    <section class="card sys-view" id="sys-view" aria-live="polite"></section>
   </div>
 
   <div class="tabpanel" id="tab-terminal" role="tabpanel" aria-labelledby="tab-btn-terminal" hidden>

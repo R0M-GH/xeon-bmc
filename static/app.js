@@ -5,7 +5,7 @@
   const PREFS_KEY = "xeon-bmc-prefs";
   const DEFAULT_PREFS = Object.freeze({ theme: "system", units: "C", refresh: 1, eventFilter: "all", tab: "board",
     range: "10m", perfItem: "cpu", procGroup: true, procSort: { key: "cpu_pct", dir: -1 } });
-  const TABS = ["board", "performance", "processes", "health", "terminal"];
+  const TABS = ["board", "performance", "processes", "health", "system", "terminal"];
   const DAY = 86400;
 
   let prefs = loadPrefs();
@@ -50,6 +50,7 @@
     schedule(0);
     if (last) render(last);
     if (prefs.tab === "terminal") XB.term.shown(last);
+    if (prefs.tab === "system") XB.system.shown(last);
   }
 
   /* ---------- header ---------- */
@@ -101,6 +102,18 @@
       b.addEventListener("click", () => { closePowerMenu(); askConfirm(action, label, destructive); });
       return b;
     });
+    if (XB.system.available(s)) {  // clean restart/shutdown through the xeon's own OS
+      items.unshift(el("div", { class: "menu-head" }, "Hardware (BMC)"));
+      items.push(el("div", { class: "menu-head" }, "Operating system"));
+      [["reboot", "Restart OS", "Clean restart: services stop properly, then it boots again"],
+        ["poweroff", "Shut down OS", "Clean shutdown, then power off"]].forEach(([verb, label, hint]) => {
+        const b = el("button", { type: "button", role: "menuitem", class: "menu-item danger", "data-fkey": "pm-os-" + verb },
+          el("span", { class: "mi-label" }, label), el("span", { class: "mi-hint" }, hint));
+        b.disabled = power !== "On";
+        b.addEventListener("click", () => { closePowerMenu(); XB.system.power(verb); });
+        items.push(b);
+      });
+    }
     $("power-items").replaceChildren(...items);
     $("controls-note").textContent = c.enabled
       ? (c.demo ? "Demo mode: nothing is sent to a real machine." : "Each action asks first. Fan mode needs the BMC's Administrator account: use the BMC web page.")
@@ -158,23 +171,39 @@
   }
 
   /* ---------- confirm + run a control ---------- */
+  function openConfirm({ title, text, ok = "Run", danger = false, typeXeon = false }) {
+    $("confirm-title").textContent = title;
+    $("confirm-text").textContent = text;
+    $("confirm-type-wrap").classList.toggle("hidden", !typeXeon);
+    $("confirm-input").value = "";
+    $("confirm-ok").textContent = ok;
+    $("confirm-ok").disabled = typeXeon;
+    $("confirm-ok").className = "btn " + (danger ? "danger" : "primary");
+    $("confirm").showModal();
+  }
   function askConfirm(action, label, destructive) {
     pending = { action, label };
-    $("confirm-title").textContent = label;
-    $("confirm-text").textContent = destructive
+    openConfirm({ title: label, danger: destructive, typeXeon: destructive, text: destructive
       ? "This interrupts whatever is running on the xeon. Unsaved work may be lost."
-      : "Send this command to the BMC?";
-    $("confirm-type-wrap").classList.toggle("hidden", !destructive);
-    $("confirm-input").value = "";
-    $("confirm-ok").disabled = destructive;
-    $("confirm-ok").className = "btn " + (destructive ? "danger" : "primary");
-    $("confirm").showModal();
+      : "Send this command to the BMC?" });
+  }
+  /** For other tabs (System): resolves true if confirmed, false if cancelled. */
+  XB.confirm = (opts) => new Promise((resolve) => {
+    if (pending && pending.resolve) pending.resolve(false);
+    pending = { resolve };
+    openConfirm(opts);
+  });
+  function cancelPending() {
+    const p = pending;
+    pending = null;
+    if (p && p.resolve) p.resolve(false);
   }
   async function runPending() {
     const p = pending;
     pending = null;
     $("confirm").close();
     if (!p) return;
+    if (p.resolve) { p.resolve(true); return; }
     if (last && last.controls && last.controls.demo) { toast(`Demo: would run "${p.label}"`); return; }
     try {
       const r = await fetch("api/control", { method: "POST", cache: "no-store",
@@ -193,11 +222,13 @@
   }
 
   /* ---------- tabs ---------- */
-  // The Terminal tab exists only when the dashboard knows the xeon's terminal (--term-url).
-  function syncTermTab(s) {
-    const avail = XB.term.available(s);
-    if ($("tab-btn-terminal").hidden === avail) $("tab-btn-terminal").hidden = !avail;
-    if (!avail && prefs.tab === "terminal") setTab("board");
+  // The Terminal and System tabs exist only when the dashboard knows those xeon services
+  // (--term-url, --admin-url).
+  function syncServiceTabs(s) {
+    [["terminal", XB.term.available(s)], ["system", XB.system.available(s)]].forEach(([tab, avail]) => {
+      if ($("tab-btn-" + tab).hidden === avail) $("tab-btn-" + tab).hidden = !avail;
+      if (!avail && prefs.tab === tab) setTab("board");
+    });
   }
   function setTab(tab, fromHash) {
     if (!TABS.includes(tab)) return;
@@ -231,8 +262,9 @@
       processes: [() => XB.renderProcesses(s)],
       health: [() => renderEvents(s), () => renderSensors(s)],
       terminal: [() => XB.term.update(s)],
+      system: [() => XB.system.update(s)],
     };
-    const panels = [() => renderHeader(s), () => syncTermTab(s), () => { if (!$("power-menu").hidden) renderPowerMenu(s); },
+    const panels = [() => renderHeader(s), () => syncServiceTabs(s), () => { if (!$("power-menu").hidden) renderPowerMenu(s); },
       ...byTab[prefs.tab]];
     panels.forEach(fn => { try { fn(); } catch (e) { console.error("render:", e); } });
     if (focusKey) {
@@ -264,6 +296,7 @@
 
   /* ---------- wiring ---------- */
   XB.setPrefs = setPrefs;
+  XB.toast = toast;
   XB.setTab = setTab;
   XB.isDemo = () => !!demoTick;
   XB.rerender = () => { if (last) render(last); };
@@ -325,7 +358,8 @@
     $("proc-search").addEventListener("input", () => { if (last) XB.renderProcesses(withDemoHost(last)); });
     $("proc-group").addEventListener("change", (e) => setPrefs({ procGroup: e.target.checked }));
     $("confirm-input").addEventListener("input", (e) => { $("confirm-ok").disabled = e.target.value.trim().toLowerCase() !== "xeon"; });
-    $("confirm-cancel").addEventListener("click", () => { pending = null; $("confirm").close(); });
+    $("confirm-cancel").addEventListener("click", () => { cancelPending(); $("confirm").close(); });
+    $("confirm").addEventListener("close", cancelPending);  // Escape, or closed any other way
     $("confirm-ok").addEventListener("click", runPending);
     matchMedia("(prefers-color-scheme: light)").addEventListener("change", () => { if (prefs.theme === "system") applyPrefs(); });
     window.addEventListener("resize", () => { if (last) render(last); });

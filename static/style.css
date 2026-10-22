@@ -382,6 +382,62 @@ dialog::backdrop { background: rgba(0, 0, 0, .45); backdrop-filter: blur(2px); }
 .pi-val { font: 12px var(--mono); color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* Narrow screens (phones, a phone on its side, small tablets): the resources become a strip
    that swipes sideways, so the chart starts near the top. */
+/* ---------- system ---------- */
+.sys { display: flex; flex-direction: column; gap: 14px; }
+.sys .card .term-bar { margin-bottom: 12px; }
+.sys-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+.sys-tile {
+  display: flex; flex-direction: column; gap: 3px; text-align: left; padding: 11px 13px; border-radius: 11px;
+  border: 1px solid var(--border); background: var(--surface-2); color: inherit; font: inherit; min-width: 0;
+}
+button.sys-tile { cursor: pointer; }
+button.sys-tile:hover { border-color: var(--border-strong); }
+.sys-tile-label { font: 600 10.5px var(--mono); text-transform: uppercase; letter-spacing: 1px; color: var(--text-muted); }
+.sys-tile-value { font: 650 17px/1.2 var(--sans); color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sys-tile-sub { font-size: 12px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sys-tile.critical { border-color: color-mix(in srgb, var(--critical) 60%, transparent); }
+.sys-tile.critical .sys-tile-value { color: var(--critical); }
+.sys-tile.warning { border-color: color-mix(in srgb, var(--warning) 60%, transparent); }
+.sys-nav { display: flex; gap: 4px; flex-wrap: wrap; }
+.sys-nav button {
+  border: 1px solid var(--border); background: transparent; color: var(--text-secondary); cursor: pointer;
+  border-radius: 999px; padding: 6px 14px; font: 600 12.5px var(--mono);
+}
+.sys-nav button[aria-pressed="true"] { background: var(--text-primary); color: var(--surface-1); border-color: var(--text-primary); }
+.sys-toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+.card .sys-toolbar h2 { margin: 0; }
+.sys-toolbar .filters { margin-left: 0; }
+.sys-search {
+  flex: 0 1 240px; height: 32px; padding: 0 12px; border-radius: 9px; border: 1px solid var(--border-strong);
+  background: var(--surface-2); color: inherit;
+}
+.sys-list { display: flex; flex-direction: column; }
+.sys-row { display: grid; gap: 12px; align-items: center; padding: 8px 4px; border-top: 1px solid var(--grid); font-size: 12.5px; min-width: 0; }
+.sys-row.svc { grid-template-columns: minmax(0, 1fr) 110px 130px 210px; }
+.sys-row.svc.failed { background: color-mix(in srgb, var(--critical) 7%, transparent); }
+.sys-row.pkg { grid-template-columns: minmax(140px, 1fr) minmax(0, 1.4fr) 110px minmax(0, 1fr); }
+.sys-row.log { grid-template-columns: 116px 70px 140px minmax(0, 1fr); align-items: start; padding: 5px 4px; }
+.sys-row.log.critical .sys-prio { color: var(--critical); font-weight: 650; }
+.sys-row.log.warning .sys-prio { color: color-mix(in srgb, var(--warning) 80%, var(--text-primary)); font-weight: 650; }
+.sys-name { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.sys-name > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sys-src, .sys-origin, .sys-ver { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sys-msg { white-space: pre-wrap; overflow-wrap: anywhere; font: 400 12px/1.45 var(--mono); }
+.sys-actions { display: inline-flex; gap: 6px; justify-content: flex-end; }
+.sys-btn { padding: 4px 10px; font-size: 12px; border-radius: 8px; }
+.sys-btn.ghost { background: transparent; }
+.sys-btn.danger-soft { color: var(--critical); }
+.sys-job { padding: 10px 12px; margin-bottom: 12px; border-radius: 10px; background: var(--surface-2); border: 1px solid var(--border); }
+.sys-log { margin: 8px 0 0; max-height: 260px; overflow: auto; font: 11.5px/1.45 var(--mono); white-space: pre-wrap; color: var(--text-secondary); }
+.sys-note { margin: 0 0 14px; font-size: 13px; max-width: 70ch; }
+.sys-links { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 10px; }
+.sys-link {
+  display: flex; flex-direction: column; gap: 4px; padding: 12px 14px; border-radius: 11px; text-decoration: none;
+  border: 1px solid var(--border); background: var(--surface-2); color: var(--text-primary); font-size: 12.5px;
+}
+a.sys-link:hover { border-color: var(--series-1); }
+a.sys-link b::after { content: " ↗"; color: var(--text-muted); font-weight: 500; }
+
 /* ---------- terminal ---------- */
 .term-card { display: flex; flex-direction: column; gap: 10px; }
 .term-bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
@@ -482,6 +538,16 @@ table.procs tbody tr:hover td { background: var(--surface-2); }
   .tabs button[aria-selected="true"] { border-top-color: var(--series-1); }
   .tab-ico { display: block; width: 22px; height: 22px; }
   .toast { left: 12px; right: 12px; bottom: calc(76px + env(safe-area-inset-bottom)); max-width: none; }
+  /* System: rows stack; tiles two across. */
+  .sys-tiles { grid-template-columns: 1fr 1fr; }
+  .sys-search { flex: 1 1 100%; height: 38px; font-size: 16px; }
+  .sys-row.svc { grid-template-columns: minmax(0, 1fr) auto; }
+  .sys-row.svc .sys-boot { display: none; }
+  .sys-row.svc .sys-actions { grid-column: 1 / -1; justify-content: flex-start; }
+  .sys-row.pkg { grid-template-columns: minmax(0, 1fr) auto; }
+  .sys-row.pkg .sys-ver, .sys-row.pkg .sys-origin { grid-column: 1 / -1; }
+  .sys-row.log { grid-template-columns: auto auto minmax(0, 1fr); gap: 6px 10px; }
+  .sys-row.log .sys-msg { grid-column: 1 / -1; }
   /* Terminal: the tab bar already names it; the screen fills what's left above the bars. */
   .term-bar h2 { display: none; }
   .term-bar .btn { padding: 6px 12px; }

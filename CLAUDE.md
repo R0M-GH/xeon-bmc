@@ -22,12 +22,19 @@ workstation. Python standard library + one `ipmitool` binary, plain JS, no build
   published with `tailscale serve --https=8767 unix:...`). The dashboard's
   `--term-url` adds it to the CSP `connect-src` and shows the Terminal tab (`static/term.js`).
   The browser talks to the xeon directly; the Jetson never proxies shells.
-- `index.html` + `static/`: the UI. Tabs: Board, Performance, Processes, Health; the power
-  menu lives in the header. `board.js` is the interactive board diagram (built once, updated
+- `agent/xeon_admin.py`: admin API for the System tab, runs ON the xeon as the system user
+  `xeon-admin` (`xeon-admin.service`, Unix socket `/run/xeon-admin/admin.sock`, `tailscale
+  serve --https=8768`). Reads services/updates/journal unprivileged; every change goes through
+  `agent/xeon_admin_helper.py`, installed as `/usr/local/sbin/xeon-admin-helper` (root) with
+  one sudoers rule for `xeon-admin`. Imports the locks from `xeon_term.py`. The browser calls it
+  cross-origin (CORS); `--admin-url` / `--cockpit-url` on the dashboard. Design and open
+  questions: `docs/system-tab.md`.
+- `index.html` + `static/`: the UI. Tabs: Board, Performance, Processes, Health, System,
+  Terminal (the last two only when configured); the power menu lives in the header. `board.js` is the interactive board diagram (built once, updated
   in place; PCIe cards in `CONFIG.slots`), `details.js` the board's detail panel and
   "needs attention" list, `perf.js` the Performance and Processes tabs (history ranges via
   `/api/history`), `app.js` header/power menu/health/settings/polling, `charts.js` shared
-  helpers, `term.js` the Terminal tab (lazy-loads the vendored xterm.js: `static/xterm*.{js,css}`,
+  helpers, `system.js` the System tab, `term.js` the Terminal tab (lazy-loads the vendored xterm.js: `static/xterm*.{js,css}`,
   unmodified, provenance in `third_party/xterm/README.md`), `demo.js` the in-browser simulation (`?demo`, or when no helper answers).
   `#cpu2` / `#slot-6` style hashes preselect a board part; `?range=24h` presets the charts.
   Phones (≤700 px): compact header, tabs as a bottom bar, and a portrait board drawing
@@ -70,6 +77,14 @@ defensively in `norm_snooping`).
   was Rom's choice; don't add one unasked, and never weaken or skip a lock (`--dev` is for
   laptop testing only, never in a unit file). Never log what's typed or printed. Shells never
   run as root. The Jetson must never proxy terminal traffic.
+- **System tab (Rom asked on 2026-10-22).** Same locks as the terminal plus CORS (echo only an
+  allowed Origin, never credentials) and the `X-Xeon-Admin: 1` header on every request. The
+  web service never runs as root and never gets broader sudo: the only privileged code is
+  the helper, which re-validates everything itself (unit regex anchored with `\A...\Z`,
+  protected prefixes and never-stop set, loaded-unit check, fixed action list). Add an action
+  to the helper and the API together, with tests that fake every command. Never pass user
+  text to a shell. Logs and service data go into the DOM as text only. Every change is
+  logged with the Tailscale login; never log journal contents.
 - **Read-only by default.** Polling only reads. Machine controls (power, reset,
   identify) exist because Rom asked on 2026-10-16: they are off unless `--enable-controls`,
   each is a fixed command in `ipmi_source.CONTROL_ACTIONS` (no user input reaches argv),
@@ -102,9 +117,12 @@ python3 -m unittest discover -s tests
 Live testing happens on the Jetson (only it can reach the BMC). From WSL, the `jetson`
 SSH alias lives in the Windows config: use `/mnt/c/Windows/System32/OpenSSH/ssh.exe jetson`.
 Deploy: copy the repo to `~/xeon-bmc` on the Jetson, then `sudo ./deploy/install-jetson.sh`.
-On the xeon: `sudo ./deploy/install-xeon-agent.sh` and `sudo ./deploy/install-xeon-term.sh`.
+On the xeon: `sudo ./deploy/install-xeon-agent.sh`, `sudo ./deploy/install-xeon-term.sh`,
+`sudo ./deploy/install-xeon-admin.sh`.
 Terminal locally: `python3 agent/xeon_term.py --dev --port 8798 --allow-origin http://127.0.0.1:8797`
 plus `python3 xeon_bmc.py --demo --port 8797 --term-url ws://127.0.0.1:8798/term`.
+System tab locally: `python3 agent/xeon_admin.py --dev --port 8799 --allow-origin http://127.0.0.1:8797`
+plus `--admin-url http://127.0.0.1:8799` on the dashboard (reads this machine, changes simulated).
 
 ## Ideas / backlog
 
