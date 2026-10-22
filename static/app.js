@@ -5,7 +5,7 @@
   const PREFS_KEY = "xeon-bmc-prefs";
   const DEFAULT_PREFS = Object.freeze({ theme: "system", units: "C", refresh: 1, eventFilter: "all", tab: "board",
     range: "10m", perfItem: "cpu", procGroup: true, procSort: { key: "cpu_pct", dir: -1 } });
-  const TABS = ["board", "performance", "processes", "health"];
+  const TABS = ["board", "performance", "processes", "health", "terminal"];
   const DAY = 86400;
 
   let prefs = loadPrefs();
@@ -49,6 +49,7 @@
     $("proc-group").checked = prefs.procGroup;
     schedule(0);
     if (last) render(last);
+    if (prefs.tab === "terminal") XB.term.shown(last);
   }
 
   /* ---------- header ---------- */
@@ -148,7 +149,7 @@
     const suffix = onTailnet ? host.split(".").slice(1).join(".") : "<tailnet>.ts.net";
     const items = [
       ["BMC web page: remote console, fan mode", "https://192.168.137.50/", true],
-      ["Cockpit: Linux admin on the xeon (set up in homelab Phase 0)", `https://xeon.${suffix}:9090/`, onTailnet],
+      ["Cockpit: Linux admin on the xeon (services, updates, storage)", `https://xeon.${suffix}:9090/`, onTailnet],
     ];
     const lis = items.map(([label, url, linkable]) => el("li", {}, linkable
       ? el("a", { href: url, target: "_blank", rel: "noopener noreferrer" }, label) : el("span", { class: "muted" }, `${label} (${url})`)));
@@ -192,6 +193,12 @@
   }
 
   /* ---------- tabs ---------- */
+  // The Terminal tab exists only when the dashboard knows the xeon's terminal (--term-url).
+  function syncTermTab(s) {
+    const avail = XB.term.available(s);
+    if ($("tab-btn-terminal").hidden === avail) $("tab-btn-terminal").hidden = !avail;
+    if (!avail && prefs.tab === "terminal") setTab("board");
+  }
   function setTab(tab, fromHash) {
     if (!TABS.includes(tab)) return;
     if (!fromHash) history.replaceState(null, "", "#" + tab);
@@ -223,8 +230,10 @@
       performance: [() => XB.renderPerformance(s)],
       processes: [() => XB.renderProcesses(s)],
       health: [() => renderEvents(s), () => renderSensors(s)],
+      terminal: [() => XB.term.update(s)],
     };
-    const panels = [() => renderHeader(s), () => { if (!$("power-menu").hidden) renderPowerMenu(s); }, ...byTab[prefs.tab]];
+    const panels = [() => renderHeader(s), () => syncTermTab(s), () => { if (!$("power-menu").hidden) renderPowerMenu(s); },
+      ...byTab[prefs.tab]];
     panels.forEach(fn => { try { fn(); } catch (e) { console.error("render:", e); } });
     if (focusKey) {
       const n = document.querySelector(`[data-fkey="${CSS.escape(focusKey)}"]`);
@@ -294,12 +303,13 @@
     $("chip-health").addEventListener("click", () => setTab("health"));
     $("chip-host").addEventListener("click", () => setTab("performance"));
     const tabBtns = TABS.map(t => $("tab-btn-" + t));
-    tabBtns.forEach((b, i) => {
+    tabBtns.forEach((b) => {
       b.addEventListener("click", () => setTab(b.dataset.tab));
-      b.addEventListener("keydown", (e) => {  // arrow keys move between tabs
+      b.addEventListener("keydown", (e) => {  // arrow keys move between (visible) tabs
         const d = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
         if (!d) return;
-        const next = tabBtns[(i + d + tabBtns.length) % tabBtns.length];
+        const shown = tabBtns.filter(t => !t.hidden), at = shown.indexOf(b);
+        const next = shown[(at + d + shown.length) % shown.length];
         next.focus();
         setTab(next.dataset.tab);
       });

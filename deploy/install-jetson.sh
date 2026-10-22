@@ -9,6 +9,7 @@
 # - installs ipmitool if missing (the default data source; Redfish needs a license)
 # - installs and starts the xeon-bmc systemd service (127.0.0.1:8765), polling the
 #   xeon's host agent (AGENT_URL) and with machine controls on (ENABLE_CONTROLS=0 to turn off)
+# - shows the Terminal tab for the xeon's web terminal (TERM_URL; ENABLE_TERM=0 to hide it)
 # - publishes it to the tailnet only with `tailscale serve` on HTTPS port 8443
 #   (port 443 is left alone; T3 Code uses it). Never Funnel.
 set -euo pipefail
@@ -63,6 +64,13 @@ if [ "${ENABLE_CONTROLS:-1}" = "1" ]; then
   else
     echo "==> Could not read your Tailscale login; machine controls stay off" >&2
   fi
+fi
+# The xeon's web terminal (deploy/install-xeon-term.sh). The browser connects to it
+# directly; this only tells the page where it is and allows it in the CSP.
+if [ "${ENABLE_TERM:-1}" = "1" ]; then
+  TERM_URL="${TERM_URL:-wss://xeon.${TS_NAME#*.}:8767/term}"
+  EXTRA_ARGS="${EXTRA_ARGS:+$EXTRA_ARGS }--term-url $TERM_URL"
+  echo "==> Terminal tab on: $TERM_URL"
 fi
 cat > "$CONF_DIR/config" <<EOF
 BMC_HOST=$BMC_HOST

@@ -1,0 +1,28 @@
+# Xeon web terminal: shells for the dashboard's Terminal tab. Installed on the xeon by
+# install-xeon-term.sh, which sets User= to the account that ran sudo (rom).
+# Listens only on the Unix socket /run/xeon-term/term.sock, in a directory only rom can
+# open; `tailscale serve` (root) puts it on the tailnet over HTTPS (never Funnel).
+#
+# Not sandboxed, on purpose: it hands out a normal login shell, which must be able to
+# use sudo (so no NoNewPrivileges) and write anywhere rom can. The locks are in
+# xeon_term.py: only root (tailscaled) may connect, per the kernel; dashboard Origin;
+# Tailscale login. Never add --dev here (it refuses to run under systemd anyway).
+# Stopping or restarting this service ends every open terminal.
+[Unit]
+Description=Xeon web terminal (shells for the dashboard, unix:/run/xeon-term/term.sock)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=rom
+EnvironmentFile=/etc/xeon-term/config
+RuntimeDirectory=xeon-term
+RuntimeDirectoryMode=0700
+ExecStart=/usr/bin/python3 /opt/xeon-bmc/xeon_term.py --listen /run/xeon-term/term.sock --allow-host ${ALLOW_HOST} --allow-origin ${ALLOW_ORIGIN} --allow-user ${ALLOW_USER}
+Environment=PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

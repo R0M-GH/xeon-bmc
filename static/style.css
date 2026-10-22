@@ -314,7 +314,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .45); backdrop-filter: blur(2px); }
 }
 .tabs button:hover { color: var(--text-primary); }
 .tabs button[aria-selected="true"] { color: var(--text-primary); border-bottom-color: var(--series-1); }
-.tabpanel[hidden] { display: none; }
+.tabs button[hidden], .tabpanel[hidden] { display: none; }
 .tab-ico { display: none; }
 .pills { display: contents; }  /* a real row only on phones */
 
@@ -382,6 +382,20 @@ dialog::backdrop { background: rgba(0, 0, 0, .45); backdrop-filter: blur(2px); }
 .pi-val { font: 12px var(--mono); color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* Narrow screens (phones, a phone on its side, small tablets): the resources become a strip
    that swipes sideways, so the chart starts near the top. */
+/* ---------- terminal ---------- */
+.term-card { display: flex; flex-direction: column; gap: 10px; }
+.term-bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.card .term-bar h2 { margin: 0; }
+.term-status { display: inline-flex; align-items: center; gap: 7px; color: var(--text-muted); font-size: 12.5px; }
+/* xterm.js sizes itself to this box (the fit addon); its own padding is subtracted, ours would not be. */
+.term-screen { height: max(260px, calc(100dvh - 240px)); border-radius: 10px; overflow: hidden;
+  background: var(--surface-1); border: 1px solid var(--border); }
+.term-screen .xterm { height: 100%; padding: 8px 10px; }
+.term-screen .xterm .xterm-viewport { background-color: var(--surface-1); }  /* xterm.css paints it black */
+.term-keys { display: none; gap: 6px; overflow-x: auto; scrollbar-width: none; }
+.term-key { padding: 6px 11px; font: 600 12px var(--mono); flex: none; }
+@media (pointer: coarse) { .term-keys { display: flex; } }
+
 @media (max-width: 900px) {
   .perf { grid-template-columns: 1fr; }
   .perf-list {
@@ -456,7 +470,7 @@ table.procs tbody tr:hover td { background: var(--surface-2); }
   /* Tabs become an app-style bar along the bottom edge. */
   .tabs {
     position: fixed; top: auto; bottom: 0; left: 0; right: 0; z-index: 30; margin: 0;
-    display: grid; grid-template-columns: repeat(4, 1fr); gap: 0;
+    display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 0;  /* 4 or 5 tabs */
     padding: 0 max(8px, env(safe-area-inset-right)) env(safe-area-inset-bottom) max(8px, env(safe-area-inset-left));
     border-bottom: 0; border-top: 1px solid var(--border);
     background: color-mix(in srgb, var(--surface-1) 92%, transparent); backdrop-filter: blur(10px);
@@ -468,6 +482,10 @@ table.procs tbody tr:hover td { background: var(--surface-2); }
   .tabs button[aria-selected="true"] { border-top-color: var(--series-1); }
   .tab-ico { display: block; width: 22px; height: 22px; }
   .toast { left: 12px; right: 12px; bottom: calc(76px + env(safe-area-inset-bottom)); max-width: none; }
+  /* Terminal: the tab bar already names it; the screen fills what's left above the bars. */
+  .term-bar h2 { display: none; }
+  .term-bar .btn { padding: 6px 12px; }
+  .term-screen { height: max(200px, calc(100dvh - 270px - env(safe-area-inset-top) - env(safe-area-inset-bottom))); }
 
   .grid { gap: 12px; }
   .card { padding: 14px; }

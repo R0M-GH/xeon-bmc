@@ -29,6 +29,12 @@ STATIC_FILES = {
     "/static/demo.js": ("static/demo.js", "text/javascript; charset=utf-8"),
     "/static/details.js": ("static/details.js", "text/javascript; charset=utf-8"),
     "/static/perf.js": ("static/perf.js", "text/javascript; charset=utf-8"),
+    "/static/term.js": ("static/term.js", "text/javascript; charset=utf-8"),
+    # xterm.js 6.0.0 and its fit addon, unmodified copies (see third_party/xterm/README.md).
+    # term.js loads them only when the Terminal tab opens.
+    "/static/xterm.js": ("static/xterm.js", "text/javascript; charset=utf-8"),
+    "/static/xterm-addon-fit.js": ("static/xterm-addon-fit.js", "text/javascript; charset=utf-8"),
+    "/static/xterm.css": ("static/xterm.css", "text/css; charset=utf-8"),
     # Icons: browser tab, iOS home screen, Android install (manifest).
     "/favicon.ico": ("static/favicon.ico", "image/x-icon"),
     "/static/icon.svg": ("static/icon.svg", "image/svg+xml"),
@@ -44,10 +50,26 @@ SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff",
     "X-Frame-Options": "DENY",
     "Referrer-Policy": "no-referrer",
-    "Content-Security-Policy": ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-                                "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; "
-                                "base-uri 'none'; form-action 'none'"),
 }
+
+
+def content_security_policy(connect_extra=()):
+    """connect_extra: origins the page may also open connections to (the terminal's wss://)."""
+    connect = " ".join(("'self'", *connect_extra))
+    return ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+            f"img-src 'self' data:; connect-src {connect}; frame-ancestors 'none'; "
+            "base-uri 'none'; form-action 'none'")
+
+
+def term_origin(url):
+    """'wss://xeon.example.ts.net:8767/term' -> 'wss://xeon.example.ts.net:8767' (for the CSP).
+    Raises ValueError unless it's a plain ws:// or wss:// URL."""
+    u = urlsplit(url or "")
+    if u.scheme not in ("ws", "wss") or not u.hostname or u.username or u.password or u.query or u.fragment:
+        raise ValueError("expected ws:// or wss://host[:port]/path")
+    if any(c in url for c in " ;,'\""):
+        raise ValueError("unexpected character in URL")
+    return f"{u.scheme}://{u.netloc.lower()}"
 
 
 def split_host(host_header):
@@ -83,11 +105,14 @@ def same_origin(origin, host_header):
     return o.scheme in ("http", "https") and split_host(o.netloc) == split_host(host_header)
 
 
-def make_handler(state, allowed_hosts=frozenset(LOCAL_HOSTS), controller=None, control_users=frozenset()):
+def make_handler(state, allowed_hosts=frozenset(LOCAL_HOSTS), controller=None, control_users=frozenset(),
+                 connect_extra=()):
     """control_users: Tailscale logins allowed to run machine controls. tailscale
     serve sets Tailscale-User-Login itself (overwriting anything a client sends),
     so this is the real authorization; Origin and X-Xeon-BMC only stop browsers
-    on other sites. Empty means nobody, even with a controller."""
+    on other sites. Empty means nobody, even with a controller.
+    connect_extra: extra connect-src origins for the CSP (the xeon's terminal)."""
+    headers_out = {**SECURITY_HEADERS, "Content-Security-Policy": content_security_policy(connect_extra)}
     cooldown = {"last": 0.0}
     lock = threading.Lock()
     running = threading.Lock()  # one machine action at a time
@@ -101,7 +126,7 @@ def make_handler(state, allowed_hosts=frozenset(LOCAL_HOSTS), controller=None, c
         def _send(self, code, body, ctype):
             self.send_response(code)
             self.send_header("Content-Type", ctype)
-            for k, v in SECURITY_HEADERS.items():
+            for k, v in headers_out.items():
                 self.send_header(k, v)
             self.end_headers()
             self.wfile.write(body)

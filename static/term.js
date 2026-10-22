@@ -1,0 +1,141 @@
+/* Terminal tab: a shell on the xeon (agent/xeon_term.py) over a WebSocket, drawn by xterm.js.
+   xterm.js loads the first time the tab opens. The shell lives as long as the connection:
+   switching tabs keeps it, reloading the page or Disconnect ends it (use tmux to keep work). */
+"use strict";
+(function (XB) {
+  const { $, el, setText } = XB;
+  // Extra keys for phones, whose keyboards lack them. Arrows depend on the cursor mode.
+  const KEYS = [["Esc", "\x1b"], ["Tab", "\t"], ["Ctrl+C", "\x03"], ["Ctrl+D", "\x04"],
+    ["↑", "A"], ["↓", "B"], ["←", "D"], ["→", "C"]];
+  const enc = new TextEncoder();
+  let url = null, term = null, fit = null, ws = null, loading = null, opened = false, themeKey = "";
+
+  function loadScript(src) {
+    return new Promise((resolve, reject) => {
+      const s = document.createElement("script");
+      s.src = src;
+      s.onload = resolve;
+      s.onerror = () => reject(new Error("Couldn't load " + src));
+      document.head.appendChild(s);
+    });
+  }
+  function loadXterm() {
+    if (!loading) {
+      document.head.appendChild(el("link", { rel: "stylesheet", href: "static/xterm.css" }));
+      loading = loadScript("static/xterm.js").then(() => loadScript("static/xterm-addon-fit.js"));
+      loading.catch(() => { loading = null; });  // let a later click retry
+    }
+    return loading;
+  }
+
+  function cssVar(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
+  function theme() {
+    return { background: cssVar("--surface-1"), foreground: cssVar("--text-primary"),
+      cursor: cssVar("--series-1"), cursorAccent: cssVar("--surface-1"),
+      selectionBackground: cssVar("--seq-track") };
+  }
+
+  function setStatus(text, kind) {
+    setText($("term-text"), text);
+    const cls = "dot" + (kind ? " " + kind : "");
+    if ($("term-dot").className !== cls) $("term-dot").className = cls;
+    const live = !!ws && ws.readyState <= 1;
+    setText($("term-connect"), live ? "Disconnect" : "Connect");
+  }
+
+  function send(data) { if (ws && ws.readyState === 1) ws.send(data); }
+  function sendSize() { if (term) send(JSON.stringify({ resize: [term.cols, term.rows] })); }
+  function refit() {
+    if (!fit || !$("term-screen").offsetWidth) return;  // hidden tab: nothing to measure
+    try { fit.fit(); } catch (e) { /* not laid out yet */ }
+  }
+
+  function ensureTerm() {
+    if (term) return;
+    term = new window.Terminal({
+      cursorBlink: true, scrollback: 5000, fontFamily: cssVar("--mono"),
+      fontSize: matchMedia("(max-width: 700px)").matches ? 12 : 13, theme: theme(),
+    });
+    themeKey = document.documentElement.dataset.theme;
+    fit = new window.FitAddon.FitAddon();
+    term.loadAddon(fit);
+    term.open($("term-screen"));
+    term.onData(d => {
+      if (ws && ws.readyState === 1) ws.send(enc.encode(d));
+      else if (d === "\r") connect();  // Enter on a closed session starts a new one
+    });
+    term.onBinary(d => send(Uint8Array.from(d, c => c.charCodeAt(0) & 255)));
+    term.onResize(sendSize);
+    new ResizeObserver(refit).observe($("term-screen"));
+    refit();
+  }
+
+  function connect() {
+    if (!url || (ws && ws.readyState <= 1)) return;
+    setStatus("Connecting…", "idle");
+    loadXterm().then(() => {
+      ensureTerm();
+      term.reset();
+      const sock = new WebSocket(url);
+      sock.binaryType = "arraybuffer";
+      ws = sock;
+      let gotIn = false;
+      sock.onopen = () => {
+        gotIn = true;
+        setStatus("Connected to the xeon", "live");
+        refit();
+        sendSize();
+        term.focus();
+      };
+      sock.onmessage = (e) => { if (typeof e.data !== "string") term.write(new Uint8Array(e.data)); };
+      sock.onclose = (e) => {
+        if (ws !== sock) return;
+        ws = null;
+        if (!gotIn) setStatus("Couldn't connect. On the xeon: systemctl status xeon-term", "bad");
+        else if (e.code === 1000) setStatus("Shell exited. Press Enter or Connect for a new one");
+        else setStatus("Disconnected. Press Enter or Connect for a new shell", "bad");
+      };
+    }).catch(err => setStatus(err.message, "bad"));
+  }
+  function disconnect() {
+    if (!ws) return;
+    const sock = ws;
+    ws = null;
+    sock.close(1000);
+    setStatus("Disconnected. Press Enter or Connect for a new shell");
+  }
+
+  function pressKey(seq) {
+    if (!term) return;
+    if (seq.length === 1 && seq >= "A" && seq <= "D") {  // arrow: ESC [ x, or ESC O x in app mode (less, vim)
+      seq = (term.modes.applicationCursorKeysMode ? "\x1bO" : "\x1b[") + seq;
+    }
+    send(enc.encode(seq));
+    term.focus();
+  }
+
+  XB.term = {
+    available: (s) => !!(s && s.term && s.term.url),
+    /** Every poll while the tab is visible: keep the URL and colors current, and open
+        the first shell as soon as the address is known. */
+    update(s) {
+      url = s.term && s.term.url || null;
+      const key = document.documentElement.dataset.theme;
+      if (term && key !== themeKey) { themeKey = key; term.options.theme = theme(); }
+      if (!opened && url && !$("tab-terminal").hidden) { opened = true; connect(); }
+    },
+    /** The tab was just shown: re-measure (it had no size while hidden). */
+    shown(s) {
+      if (s) XB.term.update(s);
+      requestAnimationFrame(refit);
+    },
+  };
+
+  $("term-connect").addEventListener("click", () => (ws ? disconnect() : connect()));
+  $("term-keys").replaceChildren(...KEYS.map(([label, seq]) => {
+    const b = el("button", { type: "button", class: "btn term-key" }, label);
+    b.addEventListener("pointerdown", (e) => e.preventDefault());  // keep the phone keyboard up
+    b.addEventListener("click", () => pressKey(seq));
+    return b;
+  }));
+})(window.XB);

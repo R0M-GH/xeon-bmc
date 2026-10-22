@@ -170,6 +170,7 @@ class State:
             "host": None,  # xeon_agent.py snapshot (CPU/RAM/disk/net use), None when unreachable
             "host_error": None,
             "controls": {"enabled": False, "actions": {}, "destructive": []},
+            "term": None,  # {"url": wss://...} when the xeon's web terminal is configured
         }
         self._short = SeriesTable(CORE_SERIES)
         self._long = SeriesTable(LONG_CORE_SERIES)

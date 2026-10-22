@@ -19,6 +19,7 @@
 <script src="static/demo.js" defer></script>
 <script src="static/details.js" defer></script>
 <script src="static/perf.js" defer></script>
+<script src="static/term.js" defer></script>
 <script src="static/app.js" defer></script>
 </head>
 <body>
@@ -62,6 +63,7 @@
   <button type="button" role="tab" id="tab-btn-performance" data-tab="performance" aria-controls="tab-performance"><svg class="tab-ico" viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2 15.5l4.5-5 3.5 3 3.5-6 4.5 4"/><path d="M2 18h16"/></svg>Performance</button>
   <button type="button" role="tab" id="tab-btn-processes" data-tab="processes" aria-controls="tab-processes"><svg class="tab-ico" viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h14M3 10h14M3 15h9"/></svg>Processes</button>
   <button type="button" role="tab" id="tab-btn-health" data-tab="health" aria-controls="tab-health"><svg class="tab-ico" viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M1.5 10.5h4l2-5 3.5 9 2-4h5.5"/></svg>Health</button>
+  <button type="button" role="tab" id="tab-btn-terminal" data-tab="terminal" aria-controls="tab-terminal" hidden><svg class="tab-ico" viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="1.5" y="3" width="17" height="14" rx="2"/><path d="M5 8l3 2.5L5 13M10 13h5"/></svg>Terminal</button>
 </nav>
 
 <main id="main">
@@ -130,6 +132,19 @@
     <section class="card span-4" aria-labelledby="h-sensors">
       <h2 id="h-sensors">Sensors</h2>
       <table><thead><tr><th>Sensor</th><th class="num">Now</th><th class="num">Warn</th></tr></thead><tbody id="sensors"></tbody></table>
+    </section>
+  </div>
+
+  <div class="tabpanel" id="tab-terminal" role="tabpanel" aria-labelledby="tab-btn-terminal" hidden>
+    <section class="card term-card" aria-labelledby="h-term">
+      <div class="term-bar">
+        <h2 id="h-term">Terminal</h2>
+        <span class="term-status" id="term-status"><span class="dot" id="term-dot"></span><span id="term-text">Not connected</span></span>
+        <span class="spacer"></span>
+        <button class="btn" type="button" id="term-connect">Connect</button>
+      </div>
+      <div class="term-screen" id="term-screen"></div>
+      <div class="term-keys" id="term-keys" role="group" aria-label="Extra keys"></div>
     </section>
   </div>
 </main>

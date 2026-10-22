@@ -20,6 +20,8 @@ agent, and shows:
 - **Processes**: every process from the host agent, grouped by name, sortable and filterable
 - **Health**: the BMC event log (an alarm and its "cleared" entry show as one row with how long
   it lasted) and the board sensors
+- **Terminal**: a real shell on the xeon in the page (xterm.js), with Esc, Tab, Ctrl and arrow
+  keys for phones. Shown only when the xeon's web terminal is installed (see below)
 - **Settings**: theme, units, refresh rate, and links (BMC web page, Cockpit, remote desktop)
 
 **Demo:** open `index.html?demo` (or any copy of the page with no helper behind it) and
@@ -78,6 +80,7 @@ Then open <http://127.0.0.1:8765>. Press F11 for full screen.
 | `--host-info` | Static CPU / DIMM facts for the ipmi source (default `host_info.json`) |
 | `--password-file` | Read the BMC password from a file |
 | `--check` | Log in, print whether each read works for this account, exit |
+| `--term-url` | The xeon's web terminal for the Terminal tab, e.g. `wss://xeon.<tailnet>.ts.net:8767/term` |
 | `--demo` | Simulated data |
 
 ## Run it on the Jetson (always on, over Tailscale)
@@ -155,6 +158,42 @@ xeon's Tailscale name, starts the sandboxed `xeon-agent` service (systemd
 - Process names and owners are visible to anyone on the tailnet who can reach
   the URL, so keep the tailnet ACLs tight.
 
+## Web terminal
+
+`agent/xeon_term.py` runs on the xeon and gives the dashboard's Terminal tab a real login
+shell as `rom`, over a WebSocket. Standard library only; the screen is drawn by
+[xterm.js](third_party/xterm/README.md), kept as unmodified copies in `static/`.
+
+Install on the xeon (copy the repo there first), then re-run the Jetson installer so the
+dashboard shows the tab:
+
+```bash
+cd ~/xeon-bmc && sudo ./deploy/install-xeon-term.sh     # on the xeon
+cd ~/xeon-bmc && sudo ./deploy/install-jetson.sh        # on the Jetson
+```
+
+The shell lives as long as the connection: switching tabs keeps it, reloading the page or
+Disconnect ends it. Use `tmux` for anything that must keep running. Restarting
+`xeon-term` ends every open terminal. Logs (who opened a shell, never what was typed):
+`journalctl -u xeon-term -f`.
+
+A connection gets a shell only when all of these hold:
+
+- the page is the dashboard (`--allow-origin`). Browsers let any site open a WebSocket to
+  any address, so this is what stops a random web page you visit;
+- the Tailscale login is yours (`--allow-user`; `tailscale serve` sets that header itself);
+- the connection comes from `tailscaled`. The terminal listens only on a Unix socket, and
+  the kernel reports which user connected (root, for tailscaled), so a local program can't
+  fake its way in with the right headers;
+- the Host is local or the xeon's Tailscale name (DNS rebinding).
+
+There is no password, by choice: anyone holding one of your unlocked, signed-in devices can
+open a shell. `sudo` still asks for rom's password. To keep a device out entirely, use a
+Tailscale ACL on port 8767. For local testing, `--dev` listens on TCP without the
+tailscaled and login checks (it refuses to run under systemd): `python3 agent/xeon_term.py
+--dev --port 8767 --allow-origin http://127.0.0.1:8765`, then run the dashboard with
+`--term-url ws://127.0.0.1:8767/term`.
+
 ## Machine controls
 
 Off unless the dashboard runs with `--enable-controls` (the Jetson installer turns it on;
@@ -177,6 +216,8 @@ on the xeon itself.
 ## Safety
 
 - **Read-only by default.** Polling only reads. Power, reset and identify controls exist only with `--enable-controls`, each behind a confirmation. It never changes BMC settings or clears logs.
+- **The Terminal tab is full access**, as rom, on purpose. It only appears with `--term-url`,
+  and the terminal service has its own locks (see Web terminal).
 - **Local only.** The helper listens on `127.0.0.1` and only answers requests for
   `localhost`, `127.0.0.1` or names passed with `--allow-host` (blocks DNS rebinding).
   Never put a BMC on the public internet. For remote access, use Tailscale.

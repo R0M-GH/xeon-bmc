@@ -198,6 +198,15 @@ class ServerTests(unittest.TestCase):
     def test_rebinding_host_is_rejected(self):
         self.assertEqual(self.get("/api/state", host="evil.example")[0], 403)
 
+    def test_csp_allows_only_self_without_a_terminal(self):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        conn.request("GET", "/")
+        csp = conn.getresponse().getheader("Content-Security-Policy")
+        conn.close()
+        self.assertIn("connect-src 'self';", csp)
+        self.assertIn("script-src 'self';", csp)
+
+
     def test_history_json(self):
         status, body = self.get("/api/history")
         self.assertEqual(status, 200)
@@ -247,6 +256,25 @@ class PasswordTests(unittest.TestCase):
                 with self.assertRaises(SystemExit):
                     xb.read_password("u", "h")
 
+
+class TerminalConfigTests(unittest.TestCase):
+    def test_term_origin(self):
+        import web
+        self.assertEqual(web.term_origin("wss://Xeon.example.ts.net:8767/term"), "wss://xeon.example.ts.net:8767")
+        self.assertEqual(web.term_origin("ws://127.0.0.1:8798/term"), "ws://127.0.0.1:8798")
+        for bad in ("", "https://xeon.example/term", "wss://", "wss://u:p@xeon/term", "wss://xeon/term?x=1",
+                    "wss://xeon/term; script-src *", "javascript:alert(1)"):
+            with self.assertRaises(ValueError, msg=bad):
+                web.term_origin(bad)
+
+    def test_csp_adds_the_terminal_origin_to_connect_src_only(self):
+        import web
+        csp = web.content_security_policy(("wss://xeon.example.ts.net:8767",))
+        self.assertIn("connect-src 'self' wss://xeon.example.ts.net:8767;", csp)
+        self.assertIn("script-src 'self';", csp)
+
+    def test_state_has_no_terminal_by_default(self):
+        self.assertIsNone(xb.State("demo", "demo").snapshot()["term"])
 
 if __name__ == "__main__":
     unittest.main()
