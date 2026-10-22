@@ -559,11 +559,13 @@ table.procs tbody tr:hover td { background: var(--surface-2); }
     background: color-mix(in srgb, var(--surface-1) 92%, transparent); backdrop-filter: blur(10px);
   }
   .tabs button {
-    flex-direction: column; gap: 3px; padding: 9px 0 8px; font: 600 10.5px var(--sans); letter-spacing: 0;
+    flex-direction: column; gap: 3px; padding: 12px 0 11px; font: 600 10.5px var(--sans); letter-spacing: 0;
     border-bottom: 0; border-top: 2px solid transparent; margin: -1px 0 0;  /* indicator sits on the bar's edge */
   }
   .tabs button[aria-selected="true"] { border-top-color: var(--series-1); }
-  .tab-ico { display: block; width: 22px; height: 22px; }
+  .tab-ico { display: block; width: 24px; height: 24px; }
+  /* Icons only on phones; the label stays for screen readers. */
+  .tab-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
   .toast { left: 12px; right: 12px; bottom: calc(76px + env(safe-area-inset-bottom)); max-width: none; }
   /* System: rows stack; tiles two across. */
   .sys-tiles { grid-template-columns: 1fr 1fr; }
