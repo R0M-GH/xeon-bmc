@@ -169,6 +169,7 @@ class State:
             "history": {"t": [], **{k: [] for k in CORE_SERIES}},
             "host": None,  # xeon_agent.py snapshot (CPU/RAM/disk/net use), None when unreachable
             "host_error": None,
+            "host_down_since": None,  # when the host agent stopped answering (epoch s)
             "controls": {"enabled": False, "actions": {}, "destructive": []},
             "term": None,  # {"url": wss://...} when the xeon's web terminal is configured
             "admin": None,  # {"url": https://..., "cockpit": https://...} for the System tab

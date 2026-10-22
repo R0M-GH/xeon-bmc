@@ -17,7 +17,12 @@ SupplementaryGroups=systemd-journal
 EnvironmentFile=/etc/xeon-admin/config
 RuntimeDirectory=xeon-admin
 RuntimeDirectoryMode=0700
-ExecStart=/usr/bin/python3 /opt/xeon-bmc/xeon_admin.py --listen /run/xeon-admin/admin.sock --allow-host ${ALLOW_HOST} --allow-origin ${ALLOW_ORIGIN} --allow-user ${ALLOW_USER}
+# Favorites (the services pinned to the top of the list).
+StateDirectory=xeon-admin
+StateDirectoryMode=0700
+# Starting (or restarting) the service locks everything again, the helper's unlock included.
+ExecStartPre=+/usr/local/sbin/xeon-admin-helper lock
+ExecStart=/usr/bin/python3 /opt/xeon-bmc/xeon_admin.py --listen /run/xeon-admin/admin.sock --allow-host ${ALLOW_HOST} --allow-origin ${ALLOW_ORIGIN} --allow-user ${ALLOW_USER} --state-dir /var/lib/xeon-admin
 Environment=PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 Restart=on-failure
 RestartSec=10
@@ -35,6 +40,8 @@ ProtectHostname=yes
 LockPersonality=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 UMask=0077
+# A password passes through this process's memory for a moment: never dump it to disk.
+LimitCORE=0
 
 [Install]
 WantedBy=multi-user.target

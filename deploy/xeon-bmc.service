@@ -10,7 +10,10 @@ Type=simple
 EnvironmentFile=/etc/xeon-bmc/config
 # The password file is root-only; systemd hands the service a private copy.
 LoadCredential=bmc-password:/etc/xeon-bmc/bmc-password
-ExecStart=/usr/bin/python3 /opt/xeon-bmc/xeon_bmc.py --host ${BMC_HOST} --user ${BMC_USER} --port ${PORT} --allow-host ${ALLOW_HOST} --agent-url ${AGENT_URL} $EXTRA_ARGS
+# Alert keys and the devices that turned alerts on (only this service can read them).
+StateDirectory=xeon-bmc
+StateDirectoryMode=0700
+ExecStart=/usr/bin/python3 /opt/xeon-bmc/xeon_bmc.py --host ${BMC_HOST} --user ${BMC_USER} --port ${PORT} --allow-host ${ALLOW_HOST} --agent-url ${AGENT_URL} --state-dir /var/lib/xeon-bmc $EXTRA_ARGS
 Environment=PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 Restart=on-failure
 RestartSec=10

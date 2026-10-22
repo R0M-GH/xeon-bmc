@@ -526,3 +526,143 @@ class HostSeriesTests(unittest.TestCase):
         self.push(s, 6000)
         self.push(s, 6060)
         self.assertEqual(s.long_history()["net.eno2np1.rx"], [300.0])
+
+
+class UnlockAndPushRouteTests(unittest.TestCase):
+    """Destructive BMC actions need a one-use pass from the xeon; alerts' routes."""
+
+    def start(self, verdict=None, pusher=None, host_down_for=None, power="On"):
+        import time as _time
+        state = xb.State("demo", "demo")
+        state.update(system={"power": power})
+        if host_down_for is not None:
+            state.update(host_down_since=_time.time() - host_down_for)
+        self.ctl = mock.Mock(actions={"identify": "Blink", "reset": "Hard reset", "power_off": "Force off"},
+                             destructive=frozenset({"reset", "power_off"}), rescue=frozenset({"reset"}))
+        self.ctl.run.return_value = (True, "done")
+        self.checked = []
+
+        def check(grant, action):
+            self.checked.append((grant, action))
+            return verdict
+        server = ThreadingHTTPServer(("127.0.0.1", 0), xb.make_handler(
+            state, frozenset(xb.LOCAL_HOSTS), self.ctl, frozenset({"rom@github"}), pusher=pusher,
+            unlock_check=check if verdict else None))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.port = server.server_address[1]
+
+    def post(self, path, obj, **extra):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        headers = {"Content-Type": "application/json", "X-Xeon-BMC": "1", "Tailscale-User-Login": "rom@github",
+                   "Origin": f"http://127.0.0.1:{self.port}", **extra}
+        conn.request("POST", path, body=json.dumps(obj).encode(), headers=headers)
+        resp = conn.getresponse()
+        data = json.loads(resp.read() or b"{}")
+        conn.close()
+        return resp.status, data
+
+    def test_locked_without_a_pass(self):
+        self.start("locked")
+        status, data = self.post("/api/control", {"action": "reset"})
+        self.assertEqual((status, data.get("locked")), (401, True))
+        self.ctl.run.assert_not_called()
+        self.assertEqual(self.post("/api/control", {"action": "identify"})[0], 200, "harmless ones need no password")
+        self.assertEqual(self.checked, [(None, "reset")])
+
+    def test_runs_with_a_good_pass(self):
+        self.start("ok")
+        status, _ = self.post("/api/control", {"action": "reset"}, **{"X-Xeon-Grant": "g"})
+        self.assertEqual(status, 200)
+        self.assertEqual(self.checked, [("g", "reset")])
+        self.ctl.run.assert_called_once_with("reset")
+
+    def test_admin_slow_but_os_up_still_needs_the_password(self):
+        self.start("unreachable")  # e.g. someone flooding the admin API; the host agent answers
+        self.assertEqual(self.post("/api/control", {"action": "reset"})[0], 503)
+        self.ctl.run.assert_not_called()
+
+    def test_os_down_for_a_minute_lets_a_rescue_through(self):
+        self.start("unreachable", host_down_for=120)
+        status, data = self.post("/api/control", {"action": "reset"})
+        self.assertEqual(status, 200)
+        self.assertIn("isn't answering", data["message"])
+
+    def test_os_down_never_skips_the_password_for_power_off(self):
+        self.start("unreachable", host_down_for=120)
+        self.assertEqual(self.post("/api/control", {"action": "power_off"})[0], 503)
+        self.ctl.run.assert_not_called()
+
+    def test_os_down_needs_power_on_and_a_full_minute(self):
+        self.start("unreachable", host_down_for=20)
+        self.assertEqual(self.post("/api/control", {"action": "reset"})[0], 503)
+        self.start("unreachable", host_down_for=120, power="Off")
+        self.assertEqual(self.post("/api/control", {"action": "reset"})[0], 503)
+        self.ctl.run.assert_not_called()
+
+    def test_check_errors_and_odd_answers_never_run(self):
+        for verdict in ("error", "maybe"):
+            self.start(verdict, host_down_for=120)
+            self.assertNotEqual(self.post("/api/control", {"action": "reset"})[0], 200, verdict)
+        self.ctl.run.assert_not_called()
+
+    def test_push_routes(self):
+        pusher = mock.Mock()
+        pusher.devices.add.return_value = (True, "Alerts are on for this device")
+        pusher.send_now.return_value = (1, 0)
+        self.start(pusher=pusher)
+        sub = {"endpoint": "https://web.push.apple.com/x", "keys": {}}
+        self.assertEqual(self.post("/api/push/subscribe", {"subscription": sub, "label": "phone"})[0], 200)
+        pusher.devices.add.assert_called_once_with(sub, "phone")
+        self.assertEqual(self.post("/api/push/test", {})[1]["message"], "Sent to 1 device")
+        self.assertEqual(self.post("/api/push/test", {})[0], 429, "tests are rate limited")
+        self.assertEqual(self.post("/api/push/subscribe", {"subscription": sub},
+                                   **{"Tailscale-User-Login": "x@y"})[0], 403)
+        self.assertEqual(self.post("/api/push/subscribe", {"subscription": sub}, Origin="https://evil.example")[0], 403)
+
+    def test_push_off_without_a_pusher(self):
+        self.start()
+        self.assertEqual(self.post("/api/push/subscribe", {"subscription": {}})[0], 409)
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        conn.request("GET", "/api/push")
+        self.assertEqual(json.loads(conn.getresponse().read())["enabled"], False)
+        conn.close()
+
+
+class AgentDownTests(unittest.TestCase):
+    def test_down_since_only_after_it_was_seen_up(self):
+        import agent_client
+        state = xb.State("live", "h")
+        answers = [OSError("never up"), OSError("still never")]
+        stop = threading.Event()
+
+        def fake_fetch(url, ctx, timeout=5):
+            if not answers:
+                stop.set()
+                raise OSError("x")
+            a = answers.pop(0)
+            if isinstance(a, Exception):
+                raise a
+            return a
+        with mock.patch.object(agent_client, "fetch", fake_fetch):
+            agent_client.agent_loop(state, "https://x", 0, stop)
+        self.assertIsNone(state.snapshot()["host_down_since"], "a wrong address is no evidence")
+        good = {"cpu": {"sockets": [], "per_cpu_pct": []}, "memory": {}, "disks": [], "filesystems": [],
+                "net": [], "procs": []}
+        answers.extend([good, OSError("went down")])
+        stop.clear()
+        with mock.patch.object(agent_client, "fetch", fake_fetch):
+            agent_client.agent_loop(state, "https://x", 0, stop)
+        self.assertIsNotNone(state.snapshot()["host_down_since"])
+
+
+class ArgsTests(unittest.TestCase):
+    def test_controls_with_admin_need_the_public_url(self):
+        import subprocess
+        r = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                                         "xeon_bmc.py"), "--demo", "--enable-controls",
+                            "--admin-url", "http://127.0.0.1:1", "--port", "0"],
+                           capture_output=True, text=True, timeout=20)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("--public-url", r.stderr)

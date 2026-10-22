@@ -10,7 +10,9 @@
 # - installs and starts the xeon-bmc systemd service (127.0.0.1:8765), polling the
 #   xeon's host agent (AGENT_URL) and with machine controls on (ENABLE_CONTROLS=0 to turn off)
 # - shows the Terminal tab for the xeon's web terminal (TERM_URL; ENABLE_TERM=0 to hide it)
-# - shows the System tab for the xeon's admin API (ADMIN_URL, COCKPIT_URL; ENABLE_ADMIN=0 to hide it)
+# - shows the System tab's software sections for the xeon's admin API (ADMIN_URL, COCKPIT_URL;
+#   ENABLE_ADMIN=0 to hide them); BMC power actions then ask for the same password
+# - alerts to the installed app (Web Push): needs python3-cryptography, installed if missing
 # - publishes it to the tailnet only with `tailscale serve` on HTTPS port 8443
 #   (port 443 is left alone; T3 Code uses it). Never Funnel.
 set -euo pipefail
@@ -39,11 +41,16 @@ if ! command -v ipmitool >/dev/null; then
   echo "==> Installing ipmitool"
   apt-get install -y ipmitool
 fi
+if ! python3 -c 'import cryptography' 2>/dev/null; then
+  echo "==> Installing python3-cryptography (for alerts)"
+  apt-get install -y python3-cryptography
+fi
 
 echo "==> Installing app to $APP_DIR"
 install -d -m 755 "$APP_DIR"
 install -m 644 "$SRC_DIR"/xeon_bmc.py "$SRC_DIR"/ipmi_source.py "$SRC_DIR"/bmc_common.py \
   "$SRC_DIR"/web.py "$SRC_DIR"/demo_source.py "$SRC_DIR"/agent_client.py \
+  "$SRC_DIR"/admin_client.py "$SRC_DIR"/alerts.py "$SRC_DIR"/push.py \
   "$SRC_DIR"/index.html "$SRC_DIR"/host_info.json "$APP_DIR/"
 install -d -m 755 "$APP_DIR/static"
 install -m 644 "$SRC_DIR"/static/* "$APP_DIR/static/"
@@ -81,6 +88,9 @@ if [ "${ENABLE_ADMIN:-1}" = "1" ]; then
   EXTRA_ARGS="${EXTRA_ARGS:+$EXTRA_ARGS }--admin-url $ADMIN_URL --cockpit-url $COCKPIT_URL"
   echo "==> System tab on: $ADMIN_URL (Cockpit links: $COCKPIT_URL)"
 fi
+# This dashboard's own address: the Origin it uses when it asks the xeon's admin API about
+# alerts and the unlock, and the contact in its alert signatures.
+EXTRA_ARGS="${EXTRA_ARGS:+$EXTRA_ARGS }--public-url https://$TS_NAME:$TS_HTTPS_PORT"
 cat > "$CONF_DIR/config" <<EOF
 BMC_HOST=$BMC_HOST
 BMC_USER=$BMC_USER

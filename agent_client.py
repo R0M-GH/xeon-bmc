@@ -2,6 +2,7 @@
 
 import json
 import ssl
+import time
 import urllib.request
 
 AGENT_TIMEOUT = 5  # seconds
@@ -23,16 +24,23 @@ def valid(data):
 
 
 def agent_loop(state, url, interval, stop):
-    """Keep state["host"] fresh. The xeon being off is normal: host becomes None."""
+    """Keep state["host"] fresh. The xeon being off is normal: host becomes None.
+    host_down_since says when it stopped answering, but only once it has answered at least once:
+    a wrong address or an agent that never ran is no evidence the OS went down (power actions
+    use it as such, see web.py)."""
     ctx = ssl.create_default_context()  # Tailscale serve certs are real; verify them
+    down_since, seen_up = None, False
     while not stop.is_set():
         try:
             data = fetch(url, ctx)
             if not valid(data):
                 raise ValueError("unexpected agent response")
+            down_since, seen_up = None, True
             state.set("host", data)
-            state.update(host_error=None)
+            state.update(host_error=None, host_down_since=None)
         except Exception as e:  # unreachable, TLS, JSON: show it, keep polling
+            if seen_up:
+                down_since = down_since or time.time()
             state.set("host", None)
-            state.update(host_error=f"{type(e).__name__}: {str(e)[:100]}")
+            state.update(host_error=f"{type(e).__name__}: {str(e)[:100]}", host_down_since=down_since)
         stop.wait(interval)

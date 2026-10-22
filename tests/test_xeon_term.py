@@ -1,6 +1,7 @@
 """Tests for agent/xeon_term.py. Standard library only:  python3 -m unittest -v"""
 
 import base64
+import json
 import os
 import re
 import socket
@@ -177,6 +178,20 @@ class Client:
     def send(self, op, payload):
         self.sock.sendall(xt.encode_frame(op, payload, mask_key=os.urandom(4)))
 
+    def auth(self, password=None, token=None):
+        """Send the first message; -> the server's JSON answer."""
+        self.send(xt.OP_TEXT, json.dumps({"auth": {"token": token} if token else {"password": password}}).encode())
+        _, op, payload = xt.read_frame(self.read_exact, require_mask=False)
+        assert op == xt.OP_TEXT, op
+        return json.loads(payload)
+
+    def close_code(self):
+        """Read to the close frame; -> its code."""
+        while True:
+            _, op, payload = xt.read_frame(self.read_exact, require_mask=False, max_len=1 << 20)
+            if op == xt.OP_CLOSE:
+                return struct.unpack("!H", payload[:2])[0]
+
     def read_until(self, needle, timeout=10):
         """Terminal bytes until needle (bytes or compiled regex) shows up, or a close frame."""
         found = needle.search if hasattr(needle, "search") else (lambda out: needle in out)
@@ -210,6 +225,7 @@ class EndToEnd(unittest.TestCase):
         try:
             self.assertEqual(c.status, 101, c.head)
             self.assertIn("Sec-WebSocket-Accept:", c.head)
+            self.assertEqual(c.auth("dev")["auth"], "ok")
             c.send(xt.OP_TEXT, b'{"resize": [132, 40]}')
             c.send(xt.OP_BIN, b"stty size; echo marker-$((6*7))\n")
             out, _ = c.read_until(b"marker-42")
@@ -234,6 +250,7 @@ class EndToEnd(unittest.TestCase):
 
     def test_session_limit_and_shell_killed_on_disconnect(self):
         first = Client(self.port)
+        first.auth("dev")
         first.send(xt.OP_BIN, b"printf 'p%sd\\n' $$\n")  # the echoed input has no digits
         out, _ = first.read_until(re.compile(rb"p(\d+)d"))
         pid = int(re.search(rb"p(\d+)d", out).group(1))
@@ -260,7 +277,8 @@ class UnixSocket(unittest.TestCase):
     def serve(self, peer_uids):
         self.tmp = tempfile.TemporaryDirectory()
         self.path = os.path.join(self.tmp.name, "term.sock")
-        cfg = xt.Config([], [ORIGIN], [USER], shell="/bin/sh", peer_uids=peer_uids)
+        cfg = xt.Config([], [ORIGIN], [USER, "other@x"], shell="/bin/sh", peer_uids=peer_uids,
+                        check_password=lambda p: p == "right")
         self.server = xt.unix_server(self.path, xt.make_handler(cfg))
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
@@ -284,11 +302,32 @@ class UnixSocket(unittest.TestCase):
         c = Client(self.path, login=USER)
         try:
             self.assertEqual(c.status, 101, c.head)
+            self.assertEqual(c.auth("right")["auth"], "ok")
             c.send(xt.OP_BIN, b"echo unix-$((40+2))\n")
             out, _ = c.read_until(b"unix-42")
             self.assertIn(b"unix-42", out)
         finally:
             c.close()
+
+    def test_token_reopens_a_shell_for_the_same_login_only(self):
+        self.serve(frozenset({os.getuid()}))
+        c = Client(self.path, login=USER)
+        token = c.auth("right")["token"]
+        c.close()
+        again = Client(self.path, login=USER)
+        try:
+            answer = again.auth(token=token)
+            self.assertEqual(answer["auth"], "ok", answer)
+            again.send(xt.OP_BIN, b"echo tok-$((40+2))\n")
+            self.assertIn(b"tok-42", again.read_until(b"tok-42")[0])
+        finally:
+            again.close()
+        other = Client(self.path, login="other@x")
+        try:
+            self.assertEqual(other.auth(token=token)["reason"], "expired")
+            self.assertEqual(other.close_code(), xt.CLOSE_LOCKED)
+        finally:
+            other.close()
 
     def test_wrong_login_refused(self):
         self.serve(frozenset({os.getuid()}))
@@ -297,6 +336,86 @@ class UnixSocket(unittest.TestCase):
             self.assertEqual(c.status, 403)
         finally:
             c.close()
+
+    def test_wrong_password_gets_no_shell(self):
+        self.serve(frozenset({os.getuid()}))
+        c = Client(self.path, login=USER)
+        try:
+            answer = c.auth("wrong")
+            self.assertEqual((answer["auth"], answer["reason"]), ("denied", "password"))
+            self.assertNotIn("token", answer)
+            self.assertEqual(c.close_code(), xt.CLOSE_LOCKED)
+        finally:
+            c.close()
+
+    def test_keystrokes_before_the_password_get_no_shell(self):
+        self.serve(frozenset({os.getuid()}))
+        c = Client(self.path, login=USER)
+        try:
+            c.send(xt.OP_BIN, b"echo sneaky\n")
+            _, op, payload = xt.read_frame(c.read_exact, require_mask=False)
+            self.assertEqual(json.loads(payload)["auth"], "denied")
+            self.assertEqual(c.close_code(), xt.CLOSE_LOCKED)
+        finally:
+            c.close()
+
+    def test_five_wrong_passwords_lock_even_the_right_one_out(self):
+        self.serve(frozenset({os.getuid()}))
+        for _ in range(5):
+            c = Client(self.path, login=USER)
+            self.assertEqual(c.auth("wrong")["reason"], "password")
+            c.close()
+        c = Client(self.path, login=USER)
+        try:
+            answer = c.auth("right")
+            self.assertEqual(answer["reason"], "wait")
+            self.assertGreater(answer["retry_after"], 0)
+        finally:
+            c.close()
+
+    def test_an_empty_auth_is_not_counted_as_a_guess(self):
+        self.serve(frozenset({os.getuid()}))
+        for _ in range(6):
+            c = Client(self.path, login=USER)
+            c.send(xt.OP_TEXT, b'{"auth": {}}')
+            _, _, payload = xt.read_frame(c.read_exact, require_mask=False)
+            self.assertEqual(json.loads(payload)["reason"], "password")
+            c.close()
+        c = Client(self.path, login=USER)
+        try:
+            self.assertEqual(c.auth("right")["auth"], "ok")
+        finally:
+            c.close()
+
+    def test_pings_dont_stretch_the_deadline(self):
+        self.serve(frozenset({os.getuid()}))
+        with mock.patch.object(xt, "AUTH_TIMEOUT_S", 0.6):
+            c = Client(self.path, login=USER)
+            try:
+                start = time.monotonic()
+                try:
+                    for _ in range(12):  # pings for 3 s, well past the 0.6 s deadline
+                        c.send(xt.OP_PING, b"")
+                        time.sleep(0.25)
+                except OSError:
+                    pass  # the server hung up mid-way: that's the point
+                try:
+                    code = c.close_code()
+                except (ConnectionError, OSError):
+                    code = xt.CLOSE_LOCKED  # closed before we read the close frame
+                self.assertEqual(code, xt.CLOSE_LOCKED)
+                self.assertLess(time.monotonic() - start, 4)
+            finally:
+                c.close()
+
+    def test_silent_browser_is_dropped(self):
+        self.serve(frozenset({os.getuid()}))
+        with mock.patch.object(xt, "AUTH_TIMEOUT_S", 0.3):
+            c = Client(self.path, login=USER)
+            try:
+                self.assertEqual(c.close_code(), xt.CLOSE_LOCKED)
+            finally:
+                c.close()
 
     def test_socket_is_private(self):
         self.serve(frozenset({0}))

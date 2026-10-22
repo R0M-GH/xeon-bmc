@@ -1,17 +1,20 @@
-/* System tab: services, updates, logs and a clean OS restart/shutdown on the xeon, through
-   its admin API (agent/xeon_admin.py), plus a Cockpit section for everything else.
+/* System tab: the BMC's hardware health, plus services, updates, logs and a clean OS
+   restart/shutdown on the xeon through its admin API (agent/xeon_admin.py), and a Cockpit
+   section for everything else.
    The browser calls the xeon directly (CORS); the Jetson only says where it is.
+   Changes need Rom's password, like sudo: one unlock lasts 15 minutes from its last use.
+   The token lives only in this page's memory (a reload locks again).
    Everything from the xeon goes into the page as text (XB.el), never as HTML. */
 "use strict";
 (function (XB) {
   const { $, el, setText } = XB;
-  const VIEWS = ["services", "updates", "logs", "cockpit"];
-  const POLL_MS = 5000, JOB_POLL_MS = 2000, LOG_LIMIT = 300;
+  const VIEWS = ["health", "services", "updates", "logs", "cockpit"];
+  const POLL_MS = 5000, JOB_POLL_MS = 2000, FOLLOW_MS = 3000, LOG_LIMIT = 300, PROBE_MS = 3000;
   // Cockpit pages worth jumping to (path under the Cockpit address).
   const COCKPIT_PAGES = [
     ["Overview", "/system", "Health, usage, hardware and the system's own settings"],
     ["Logs", "/system/logs", "The full journal with every filter"],
-    ["Services", "/system/services", "Enable or disable at boot, timers, sockets, targets"],
+    ["Services", "/system/services", "Timers, sockets, targets"],
     ["Software updates", "/updates", "Update history and automatic update settings"],
     ["Storage", "/storage", "Disks, partitions, mounts, RAID, health (SMART)"],
     ["Networking", "/network", "Interfaces, firewall, bridges"],
@@ -26,22 +29,30 @@
   const BOOT = { enabled: "starts at boot", disabled: "manual", static: "started by others", "enabled-runtime": "on until restart",
     masked: "blocked (masked)", indirect: "started by others", generated: "generated", alias: "alias", transient: "temporary" };
   const PRIO = ["Emergency", "Alert", "Critical", "Error", "Warning", "Notice", "Info", "Debug"];
+  const JOB_NAMES = { refresh: ["Checking for updates", "Checked for updates"], upgrade: ["Installing updates", "Updates installed"],
+    "full-upgrade": ["Installing all updates (full upgrade)", "Full upgrade done"] };
 
-  let base = null, cockpitBase = null, view = "services";
-  let overview = null, services = null, updates = null, job = null, logs = null;
+  let base = null, cockpitBase = null, view = null, snap = null;
+  let overview = null, services = null, favorites = [], updates = null, job = null, logs = null, cursor = null;
   let svcFilter = "all", logQuery = { priority: "warning", since: "24h", unit: "", grep: "" };
-  let timer = null, loading = false, again = false, shownSig = "";
+  let timer = null, followTimer = null, following = false, loading = false, again = false, shownSig = "", tilesSig = "";
+  let token = null, tokenUntil = 0, unlockUser = "", synced = false;
 
   /* ---------- talking to the xeon ---------- */
-  async function api(path, opts = {}) {
-    const r = await fetch(base + path, {
-      ...opts, mode: "cors", credentials: "omit", cache: "no-store",
-      headers: { "X-Xeon-Admin": "1", ...(opts.headers || {}) },
-    });
-    const data = await r.json().catch(() => ({}));
-    if (!r.ok && !(opts.method === "POST" && "ok" in data)) throw new Error(data.message || `HTTP ${r.status}`);
+  /** -> { status, data }. Throws only when the xeon can't be reached at all. */
+  async function request(path, opts = {}) {
+    const headers = { "X-Xeon-Admin": "1", ...(opts.headers || {}) };
+    if (token) headers["X-Xeon-Unlock"] = token;
+    if (opts.body) headers["Content-Type"] = "application/json";
+    const r = await fetch(base + path, { ...opts, headers, mode: "cors", credentials: "omit", cache: "no-store" });
+    return { status: r.status, data: await r.json().catch(() => ({})) };
+  }
+  async function api(path) {
+    const { status, data } = await request(path);
+    if (status !== 200) throw new Error(data.message || `HTTP ${status}`);
     return data;
   }
+  const post = (path, body) => request(path, { method: "POST", body: JSON.stringify(body) });
   function setStatus(text, kind) {
     setText($("sys-text"), text);
     const cls = "dot" + (kind ? " " + kind : "");
@@ -57,7 +68,14 @@
     try {
       overview = await api("/api/overview");
       job = overview.job;
-      if (view === "services") services = (await api("/api/services")).services;
+      unlockUser = overview.unlock_user || "";
+      if (token && !overview.unlocked_for) setToken(null);  // ran out, or the service restarted
+      else if (token) tokenUntil = Date.now() + overview.unlocked_for * 1000;
+      if (view === "services") {
+        const r = await api("/api/services");
+        services = r.services;
+        favorites = r.favorites || [];
+      }
       if (view === "updates") updates = await api("/api/updates");
       setStatus(overview.dev ? "Connected (dev: changes are simulated)" : "Connected to the xeon", "live");
     } catch (e) {
@@ -71,12 +89,53 @@
     if (visible()) timer = setTimeout(refresh, running ? JOB_POLL_MS : POLL_MS);
   }
 
-  async function act(body, confirm) {
+  /* ---------- the unlock (like sudo) ---------- */
+  const unlockedFor = () => (token && Date.now() < tokenUntil ? Math.ceil((tokenUntil - Date.now()) / 1000) : 0);
+  function setToken(t, seconds) {
+    token = t || null;
+    tokenUntil = token ? Date.now() + seconds * 1000 : 0;
+    renderLock();
+  }
+  function renderLock() {
+    const b = $("sys-lock");
+    b.hidden = !base;
+    const left = unlockedFor();
+    setText(b, left ? `Unlocked · ${Math.ceil(left / 60)} min · Lock` : "Locked");
+    b.classList.toggle("open", !!left);
+    b.title = left ? "Changes don't ask for your password until this runs out. Click to lock now."
+      : "Changes ask for your password first. Click to unlock for 15 minutes.";
+  }
+  /** Ask for the password and unlock. -> true if unlocked. */
+  function unlock(why) {
+    return XB.askPassword({
+      title: "Unlock changes", user: unlockUser,
+      text: `${why || "Changes on the xeon need your password."} It stays unlocked for 15 minutes after you last use it, like sudo.`,
+      verify: async (password) => {
+        let r;
+        try { r = await post("/api/unlock", { password }); } catch (e) { return { ok: false, message: "Can't reach the xeon: " + e.message }; }
+        if (r.status === 200 && r.data.ok) { setToken(r.data.token, r.data.expires_in); return { ok: true }; }
+        return { ok: false, message: r.data.message || `HTTP ${r.status}` };
+      },
+    });
+  }
+  async function lockNow() {
+    if (!token) return;
+    try { await post("/api/lock", {}); } catch (e) { /* forgetting it here is what matters */ }
+    setToken(null);
+    XB.toast("Locked");
+  }
+
+  async function act(body, confirm, why) {
     if (confirm && !(await XB.confirm(confirm))) return;
     try {
-      const r = await api("/api/action", { method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body) });
-      XB.toast(r.message || (r.ok ? "Done" : "Failed"), !r.ok);
+      if (!unlockedFor() && !(await unlock(why))) return;
+      let r = await post("/api/action", body);
+      if (r.status === 401 && r.data.locked) {  // ran out between the check and the click
+        setToken(null);
+        if (!(await unlock(why))) return;
+        r = await post("/api/action", body);
+      }
+      XB.toast(r.data.message || (r.data.ok ? "Done" : `HTTP ${r.status}`), !r.data.ok);
     } catch (e) {
       XB.toast("Request failed: " + e.message, true);
     }
@@ -92,24 +151,39 @@
     return t;
   }
   function ago(t) { return t ? XB.shortDuration(Math.max(0, Math.round(Date.now() / 1000 - t))) + " ago" : "never"; }
+  function hardwareTile() {
+    const s = snap || {}, day = Date.now() / 1000 - 86400;
+    const open = (s.events || []).filter(e => XB.isOpenAlarm(e) && Date.parse(e.time) / 1000 > day);
+    const crit = open.some(e => XB.sevKind(e.severity) === "critical");
+    const reachable = s.bmc && s.bmc.reachable;
+    return tile("Hardware", !reachable ? "BMC offline" : open.length ? `${open.length} open alarm${open.length > 1 ? "s" : ""}` : "OK",
+      !reachable ? "no sensor readings" : open.length ? open[0].message : "sensors and event log",
+      !reachable || crit ? "critical" : open.length ? "warning" : null, () => show("health"));
+  }
   function renderTiles() {
-    const o = overview;
-    if (!o) { $("sys-tiles").replaceChildren(); return; }
-    const failed = o.failed.length, up = o.updates;
-    $("sys-tiles").replaceChildren(
-      tile("System", o.os, `${o.hostname} · kernel ${o.kernel}`),
-      tile("Up", XB.duration(o.uptime_s), "since the last start"),
-      tile("Services", failed ? `${failed} failed` : `${o.services.running} running`,
-        failed ? o.failed.slice(0, 2).join(", ") + (failed > 2 ? "…" : "") : "none failed",
-        failed ? "critical" : null, () => { svcFilter = failed ? "failed" : "all"; show("services"); }),
-      tile("Updates", up.count ? `${up.count} waiting` : "Up to date",
-        up.security ? `${up.security} security · checked ${ago(up.last_refresh)}` : `checked ${ago(up.last_refresh)}`,
-        up.security ? "warning" : null, () => show("updates")),
-      tile("Restart", o.reboot_required ? "Needed" : "Not needed",
-        o.reboot_required ? `for ${o.reboot_required.slice(0, 2).join(", ") || "an update"}` : "nothing waiting on one",
-        o.reboot_required ? "warning" : null, o.reboot_required ? () => power("reboot") : null),
-      tile("Auto updates", o.auto_updates ? "On" : "Off",
-        o.auto_updates ? "security fixes install by themselves" : "turn on in Cockpit, Software updates"));
+    const o = overview, tiles = [hardwareTile()];
+    if (o) {
+      const failed = o.failed.length, up = o.updates;
+      tiles.push(
+        tile("System", o.os, `${o.hostname} · kernel ${o.kernel}`),
+        tile("Up", XB.duration(o.uptime_s), "since the last start"),
+        tile("Services", failed ? `${failed} failed` : `${o.services.running} running`,
+          failed ? o.failed.slice(0, 2).join(", ") + (failed > 2 ? "…" : "") : "none failed",
+          failed ? "critical" : null, () => { svcFilter = failed ? "failed" : "all"; show("services"); }),
+        tile("Updates", up.count ? `${up.count} waiting` : "Up to date",
+          up.security ? `${up.security} security · checked ${ago(up.last_refresh)}` : `checked ${ago(up.last_refresh)}`,
+          up.security ? "warning" : null, () => show("updates")),
+        tile("Restart", o.reboot_required ? "Needed" : "Not needed",
+          o.reboot_required ? `for ${o.reboot_required.slice(0, 2).join(", ") || "an update"}` : "nothing waiting on one",
+          o.reboot_required ? "warning" : null, o.reboot_required ? () => power("reboot") : null),
+        tile("Auto updates", o.auto_updates ? "On" : "Off",
+          o.auto_updates ? "security fixes install by themselves" : "turn on in Cockpit, Software updates"));
+    }
+    // Rebuilt only when something shown changed, so hover and focus survive the polls.
+    const sig = JSON.stringify(tiles.map(t => t.textContent + t.className));
+    if (sig === tilesSig) return;
+    tilesSig = sig;
+    $("sys-tiles").replaceChildren(...tiles);
   }
 
   /* ---------- services ---------- */
@@ -144,6 +218,46 @@
       { title: `${label} ${s.name}`, text, ok: label, danger: verb !== "start" }));
     return b;
   }
+  function bootCell(s) {
+    const words = BOOT[s.enabled] || s.enabled;
+    const verb = s.enabled === "enabled" ? "disable" : s.enabled === "disabled" ? "enable" : null;
+    if (!verb || !s.actions.includes(verb)) return el("span", { class: "sys-boot muted" }, words);
+    const b = el("button", { type: "button", class: "sys-boot sys-boot-btn",
+      title: verb === "enable" ? "Click to start it at boot" : "Click to stop it starting at boot" }, words);
+    b.addEventListener("click", () => act({ action: "unit", verb, unit: s.name }, verb === "enable"
+      ? { title: `Start ${s.name} at boot`, ok: "Start at boot",
+        text: "It will start every time the xeon starts. This doesn't start it now." }
+      : { title: `Don't start ${s.name} at boot`, ok: "Turn off at boot", danger: true,
+        text: "It won't start by itself after the next restart. This doesn't stop it now." }));
+    return b;
+  }
+  async function toggleFavorite(name, on) {
+    try {
+      const r = await post("/api/favorite", { unit: name, on });
+      if (r.data.favorites) favorites = r.data.favorites;
+      if (!r.data.ok) XB.toast(r.data.message, true);
+    } catch (e) { XB.toast("Request failed: " + e.message, true); }
+    shownSig = "";
+    renderServices();
+  }
+  function serviceRow(s) {
+    const [kind, label] = stateOf(s), can = (v) => s.actions.includes(v), fav = favorites.includes(s.name);
+    const running = s.active === "active" || s.active === "activating";
+    const actions = el("span", { class: "sys-actions" });
+    if (running && can("restart")) actions.append(svcButton("Restart", "restart", s));
+    if (running && can("stop")) actions.append(svcButton("Stop", "stop", s, true));
+    if (!running && can("start")) actions.append(svcButton("Start", "start", s));
+    const logsBtn = el("button", { type: "button", class: "btn sys-btn ghost" }, "Logs");
+    logsBtn.addEventListener("click", () => { logQuery = { ...logQuery, unit: s.name, priority: "info" }; show("logs"); });
+    actions.append(logsBtn);
+    const star = el("button", { type: "button", class: "sys-star" + (fav ? " on" : ""), "aria-pressed": String(fav),
+      "aria-label": `${fav ? "Unpin" : "Pin"} ${s.name}`, title: fav ? "Unpin from the top" : "Pin to the top" }, fav ? "★" : "☆");
+    star.addEventListener("click", () => toggleFavorite(s.name, !fav));
+    return el("div", { class: "sys-row svc" + (s.active === "failed" ? " failed" : "") + (fav ? " fav" : "") },
+      el("span", { class: "sys-name" }, star, el("span", { class: "sys-name-text" },
+        el("b", { class: "mono" }, s.name.replace(/\.service$/, "")), el("span", { class: "muted" }, s.description))),
+      XB.statusPill(kind, label), bootCell(s), actions);
+  }
   function renderServices() {
     const list = $("sys-list");
     if (!list) return;
@@ -152,33 +266,21 @@
     const q = ($("sys-svc-search").value || "").trim().toLowerCase();
     const rows = services.filter(FILTERS[svcFilter])
       .filter(s => !q || s.name.toLowerCase().includes(q) || s.description.toLowerCase().includes(q));
-    const sig = svcFilter + "|" + q + "|" + JSON.stringify(rows);
+    const sig = svcFilter + "|" + q + "|" + favorites.join(",") + "|" + JSON.stringify(rows);
     if (sig === shownSig) return;  // nothing changed: keep the DOM (and any hover/focus)
     shownSig = sig;
-    list.replaceChildren(...rows.map(s => {
-      const [kind, label] = stateOf(s), can = (v) => s.actions.includes(v);
-      const running = s.active === "active" || s.active === "activating";
-      const actions = el("span", { class: "sys-actions" });
-      if (running && can("restart")) actions.append(svcButton("Restart", "restart", s));
-      if (running && can("stop")) actions.append(svcButton("Stop", "stop", s, true));
-      if (!running && can("start")) actions.append(svcButton("Start", "start", s));
-      const logsBtn = el("button", { type: "button", class: "btn sys-btn ghost" }, "Logs");
-      logsBtn.addEventListener("click", () => { logQuery = { ...logQuery, unit: s.name, priority: "info" }; show("logs"); });
-      actions.append(logsBtn);
-      return el("div", { class: "sys-row svc" + (s.active === "failed" ? " failed" : "") },
-        el("span", { class: "sys-name" }, el("b", { class: "mono" }, s.name.replace(/\.service$/, "")),
-          el("span", { class: "muted" }, s.description)),
-        XB.statusPill(kind, label),
-        el("span", { class: "sys-boot muted" }, BOOT[s.enabled] || s.enabled),
-        actions);
-    }));
+    // Favorites first, in the same list (no separate place), then everything else.
+    const pinned = rows.filter(s => favorites.includes(s.name)), rest = rows.filter(s => !favorites.includes(s.name));
+    const out = pinned.map(serviceRow);
+    if (pinned.length && rest.length) out.push(el("div", { class: "sys-divider", role: "separator" }));
+    list.replaceChildren(...out, ...rest.map(serviceRow));
     if (!rows.length) list.append(el("p", { class: "muted" }, "No services match."));
   }
 
   /* ---------- updates ---------- */
   function buildUpdates(body) {
     const check = el("button", { type: "button", class: "btn" }, "Check for updates");
-    check.addEventListener("click", () => act({ action: "refresh" }));
+    check.addEventListener("click", () => act({ action: "refresh" }, null, "Checking for updates runs apt update as root."));
     const install = el("button", { type: "button", class: "btn primary", id: "sys-install" }, "Install updates");
     install.addEventListener("click", () => {
       const n = updates ? updates.packages.length : 0;
@@ -193,10 +295,10 @@
     const box = $("sys-job");
     if (!box) return;
     if (!job) { box.replaceChildren(); return; }
-    const what = job.kind === "refresh" ? "Checking for updates" : "Installing updates";
-    const [kind, label] = job.state === "running" ? ["info", `${what}…`]
-      : job.state === "done" ? ["good", `${job.kind === "refresh" ? "Checked for updates" : "Updates installed"} ${ago(job.finished)}`]
-      : ["critical", `${what} failed (exit ${job.exit_code})`];
+    const [doing, done] = JOB_NAMES[job.kind] || ["Running an update job", "Update job done"];
+    const [kind, label] = job.state === "running" ? ["info", `${doing}…`]
+      : job.state === "done" ? ["good", `${done} ${ago(job.finished)}`]
+      : ["critical", `${doing} failed (exit ${job.exit_code})`];
     const lines = (job.log || []).slice(-40).join("\n");
     box.replaceChildren(el("div", { class: "sys-job" }, XB.statusPill(kind, label),
       job.reboot_required ? el("span", { class: "muted" }, " · a restart is needed to finish") : null,
@@ -204,17 +306,22 @@
     const pre = box.querySelector("pre");
     if (pre) pre.scrollTop = pre.scrollHeight;
   }
+  function fullUpgrade() {
+    act({ action: "full-upgrade" }, { title: "Install held-back updates too", ok: "Full upgrade",
+      text: "Runs apt full-upgrade on the xeon. It may add new packages (often a new kernel) but never removes any: "
+        + "apt stops instead. A restart is usually needed afterwards." });
+  }
   function renderUpdates() {
     renderJob();
     const list = $("sys-list");
     if (!list) return;
     if (!updates) { list.replaceChildren(el("p", { class: "muted" }, "Loading…")); return; }
-    const pk = updates.packages, sec = pk.filter(p => p.security).length;
+    const pk = updates.packages, sec = pk.filter(p => p.security).length, busy = !!(job && job.state === "running");
     setText($("sys-upd-sum"), pk.length
       ? `${pk.length} waiting${sec ? `, ${sec} security` : ""} · lists refreshed ${ago(updates.last_refresh)}`
       : `Up to date · lists refreshed ${ago(updates.last_refresh)}`);
-    $("sys-install").disabled = !pk.length || (job && job.state === "running");
-    const sig = JSON.stringify(pk) + JSON.stringify(updates.kept_back);
+    $("sys-install").disabled = !pk.length || busy;
+    const sig = JSON.stringify(pk) + JSON.stringify(updates.kept_back) + busy;
     if (sig === shownSig) return;
     shownSig = sig;
     list.replaceChildren(...pk.map(p => el("div", { class: "sys-row pkg" },
@@ -223,8 +330,13 @@
       p.security ? XB.statusPill("warning", "Security") : el("span", { class: "muted" }, "Update"),
       el("span", { class: "muted sys-origin" }, p.origin))));
     if (!pk.length) list.append(el("p", { class: "muted" }, "Nothing to install."));
-    if (updates.kept_back.length) list.append(el("p", { class: "muted" },
-      `Held back (need a full upgrade, do it in the Terminal): ${updates.kept_back.join(", ")}`));
+    if (updates.kept_back.length) {
+      const btn = el("button", { type: "button", class: "btn" }, "Install held-back too");
+      btn.disabled = busy;
+      btn.addEventListener("click", fullUpgrade);
+      list.append(el("div", { class: "sys-held" }, el("span", { class: "muted" },
+        `Held back: ${updates.kept_back.join(", ")}. These need a full upgrade (new dependencies, often a new kernel).`), btn));
+    }
   }
 
   /* ---------- logs ---------- */
@@ -249,41 +361,75 @@
     unit.value = logQuery.unit;
     grep.value = logQuery.grep;
     const go = el("button", { type: "button", class: "btn" }, "Refresh");
+    const follow = el("button", { type: "button", class: "btn sys-follow", id: "sys-follow", "aria-pressed": String(following),
+      title: "Show new lines as they arrive, like journalctl -f" }, "Follow");
     const submit = () => { logQuery = { ...logQuery, unit: unit.value.trim(), grep: grep.value.trim() }; loadLogs(); };
     go.addEventListener("click", submit);
+    follow.addEventListener("click", () => setFollow(!following));
     [unit, grep].forEach(i => i.addEventListener("keydown", e => { if (e.key === "Enter") submit(); }));
     body.append(el("div", { class: "sys-toolbar" }, el("h2", {}, "Logs"),
       seg("Level", [["err", "Errors"], ["warning", "Warnings"], ["info", "Everything"]], "priority"),
       seg("Time", [["1h", "1 h"], ["24h", "24 h"], ["boot", "This boot"], ["7d", "7 days"]], "since")),
-      el("div", { class: "sys-toolbar" }, unit, grep, go),
+      el("div", { class: "sys-toolbar" }, unit, grep, go, follow),
       el("div", { class: "sys-list logs", id: "sys-list" }, el("p", { class: "muted" }, "Loading…")));
   }
-  async function loadLogs() {
+  function logParams(after) {
     const q = new URLSearchParams({ ...logQuery, limit: String(LOG_LIMIT) });
     if (!logQuery.unit) q.delete("unit");
     if (!logQuery.grep) q.delete("grep");
+    if (after) q.set("after", after);
+    return q;
+  }
+  async function loadLogs() {
     try {
-      logs = (await api("/api/logs?" + q)).entries;
+      const r = await api("/api/logs?" + logParams());
+      logs = r.entries;
+      cursor = r.cursor || null;
     } catch (e) {
       logs = null;
       const list = $("sys-list");
       if (list) list.replaceChildren(el("p", { class: "muted" }, "Couldn't load logs: " + e.message));
       return;
     }
-    renderLogs();
+    renderLogs(0);
   }
-  function renderLogs() {
+  /** Follow: only what's newer than the last line shown, every few seconds. */
+  async function followTick() {
+    clearTimeout(followTimer);
+    if (!following || view !== "logs" || !visible()) { setFollow(false); return; }
+    try {
+      if (!cursor) await loadLogs();
+      else {
+        const r = await api("/api/logs?" + logParams(cursor));
+        if (r.entries.length) {
+          logs = [...r.entries, ...(logs || [])].slice(0, LOG_LIMIT);
+          cursor = r.cursor || cursor;
+          renderLogs(r.entries.length);
+        }
+      }
+    } catch (e) { /* a missed tick is fine; try again */ }
+    if (following) followTimer = setTimeout(followTick, FOLLOW_MS);
+  }
+  function setFollow(on) {
+    following = on;
+    clearTimeout(followTimer);
+    const b = $("sys-follow");
+    if (b) b.setAttribute("aria-pressed", String(on));
+    if (on) followTick();
+  }
+  function renderLogs(fresh) {
     const list = $("sys-list");
     if (!list || !logs) return;
-    list.replaceChildren(...logs.map(e => {
+    list.replaceChildren(...logs.map((e, i) => {
       const kind = e.p <= 3 ? "critical" : e.p === 4 ? "warning" : null;
-      return el("div", { class: "sys-row log" + (kind ? " " + kind : "") },
+      return el("div", { class: "sys-row log" + (kind ? " " + kind : "") + (i < fresh ? " fresh" : "") },
         el("span", { class: "mono muted" }, XB.when(e.t * 1000)),
         el("span", { class: "sys-prio" }, PRIO[e.p] || String(e.p)),
         el("span", { class: "mono sys-src" }, e.ident || e.unit.replace(/\.service$/, "")),
         el("span", { class: "sys-msg" }, e.msg.trim()));
     }));
-    if (!logs.length) list.append(el("p", { class: "muted" }, "Nothing matches. Try a longer time or a lower level."));
+    if (!logs.length) list.append(el("p", { class: "muted" }, following
+      ? "Nothing yet. New lines show up here as they arrive." : "Nothing matches. Try a longer time or a lower level."));
   }
 
   /* ---------- cockpit ---------- */
@@ -301,11 +447,17 @@
   /* ---------- views ---------- */
   function show(v) {
     if (!VIEWS.includes(v)) return;
+    if (v !== "health" && !base) v = "health";  // the software sections need the admin API
+    if (v !== "logs") setFollow(false);
     view = v;
     shownSig = "";
+    if (XB.prefs && XB.prefs.sysView !== v) XB.setPrefs({ sysView: v });
     document.querySelectorAll(".sys-nav [data-view]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.view === v)));
+    $("sys-health").hidden = v !== "health";
+    $("sys-view").hidden = v === "health";
     const body = $("sys-view");
     body.replaceChildren();
+    if (v === "health") { XB.rerender(); refresh(); return; }
     ({ services: buildServices, updates: buildUpdates, logs: buildLogs, cockpit: buildCockpit })[v](body);
     render();
     if (v === "logs") loadLogs();
@@ -313,6 +465,7 @@
   }
   function render() {
     renderTiles();
+    renderLock();
     if (view === "services") renderServices();
     if (view === "updates") renderUpdates();
   }
@@ -325,7 +478,7 @@
       text: reboot
         ? "Debian stops every service properly, then the xeon boots again (a few minutes). Open terminals close."
         : "Debian stops every service properly and powers off. Start it again with Power on in this menu.",
-    });
+    }, reboot ? "Restarting the OS needs your password." : "Shutting down needs your password.");
   }
 
   function derivedCockpit(url) {
@@ -333,14 +486,51 @@
   }
 
   XB.system = {
-    available: (s) => !!(s && s.admin && s.admin.url),
+    /** The software sections (and the OS power items) need the xeon's admin API. */
+    adminAvailable: (s) => !!(s && s.admin && s.admin.url),
     power,
-    /** Every poll while the tab is visible. */
-    update(s) {
+    show,
+    view: () => view || "health",
+    /** For the power menu's BMC actions: a one-use pass for this action from the xeon (after
+        the unlock), which the page hands to the Jetson so it never sees the token itself.
+        null when the xeon can't be reached (the Jetson decides, see web.py), false if the
+        password prompt was cancelled. */
+    async grantFor(action, force) {
+      if (!base) return null;
+      try {
+        await request("/api/unlocked", { signal: AbortSignal.timeout(PROBE_MS) });
+      } catch (e) { return null; }
+      const why = "Power actions on the xeon need your password.";
+      if (force) setToken(null);
+      if (!unlockedFor() && !(await unlock(why))) return false;
+      let r = await post("/api/grant", { action });
+      if (r.status === 401 && r.data.locked) {
+        setToken(null);
+        if (!(await unlock(why))) return false;
+        r = await post("/api/grant", { action });
+      }
+      return r.data.ok ? r.data.grant : null;
+    },
+    /** Every poll, whatever tab is showing: where the admin API is (the power menu needs it). */
+    sync(s) {
+      snap = s;
       const next = s.admin && s.admin.url || null;
       cockpitBase = s.admin && (s.admin.cockpit || derivedCockpit(s.admin.url)) || null;
-      if (next !== base) { base = next; overview = services = updates = null; }
-      if (!$("sys-view").firstChild) show(view);
+      if (next === base && synced) return;
+      synced = true;
+      base = next;
+      overview = services = updates = null;
+      setToken(null);
+      document.querySelectorAll(".sys-nav [data-admin]").forEach(b => { b.hidden = !base; });
+    },
+    /** Every poll while the tab is visible. */
+    update(s) {
+      XB.system.sync(s);
+      if (!base) setStatus(s.bmc && s.bmc.reachable ? "Hardware health from the BMC" : "Can't reach the BMC",
+        s.bmc && s.bmc.reachable ? "live" : "bad");
+      if (!view) { show((XB.prefs && XB.prefs.sysView) || "health"); return; }
+      renderTiles();
+      renderLock();
     },
     /** The tab was just shown. */
     shown(s) {
@@ -349,5 +539,8 @@
     },
   };
 
+  $("sys-lock").addEventListener("click", () => (unlockedFor() ? lockNow()
+    : unlock().then(ok => { if (ok) XB.toast("Unlocked for 15 minutes"); })));
   document.querySelectorAll(".sys-nav [data-view]").forEach(b => b.addEventListener("click", () => show(b.dataset.view)));
+  setInterval(() => { if (token) renderLock(); }, 15000);
 })(window.XB);

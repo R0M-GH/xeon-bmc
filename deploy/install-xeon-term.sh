@@ -3,7 +3,7 @@
 #
 #   cd ~/xeon-bmc && sudo ./deploy/install-xeon-term.sh
 #
-# - copies agent/xeon_term.py to /opt/xeon-bmc
+# - copies agent/xeon_term.py and agent/xeon_unlock.py (password unlock) to /opt/xeon-bmc
 # - writes /etc/xeon-term/config: this machine's Tailscale name (ALLOW_HOST), the
 #   dashboard page allowed to open terminals (ALLOW_ORIGIN, default the Jetson's
 #   https://rom-jetson.<tailnet>:8443) and your Tailscale login (ALLOW_USER)
@@ -45,9 +45,9 @@ if [ -z "$ALLOW_USER" ]; then
   exit 1
 fi
 
-echo "==> Installing xeon_term.py to $APP_DIR"
+echo "==> Installing xeon_term.py and xeon_unlock.py to $APP_DIR"
 install -d -m 755 "$APP_DIR"
-install -m 644 "$SRC_DIR/agent/xeon_term.py" "$APP_DIR/"
+install -m 644 "$SRC_DIR/agent/xeon_term.py" "$SRC_DIR/agent/xeon_unlock.py" "$APP_DIR/"
 
 echo "==> Writing $CONF_DIR/config"
 install -d -m 755 "$CONF_DIR"

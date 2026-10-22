@@ -21,21 +21,33 @@ workstation. Python standard library + one `ipmitool` binary, plain JS, no build
   login shells over a WebSocket (`/term` on the Unix socket `/run/xeon-term/term.sock`,
   published with `tailscale serve --https=8767 unix:...`). The dashboard's
   `--term-url` adds it to the CSP `connect-src` and shows the Terminal tab (`static/term.js`).
-  The browser talks to the xeon directly; the Jetson never proxies shells.
+  The browser talks to the xeon directly; the Jetson never proxies shells. A shell needs rom's
+  password first (or a 15-minute token from the last one): `agent/xeon_unlock.py`.
 - `agent/xeon_admin.py`: admin API for the System tab, runs ON the xeon as the system user
   `xeon-admin` (`xeon-admin.service`, Unix socket `/run/xeon-admin/admin.sock`, `tailscale
   serve --https=8768`). Reads services/updates/journal unprivileged; every change goes through
   `agent/xeon_admin_helper.py`, installed as `/usr/local/sbin/xeon-admin-helper` (root) with
   one sudoers rule for `xeon-admin`. Imports the locks from `xeon_term.py`. The browser calls it
-  cross-origin (CORS); `--admin-url` / `--cockpit-url` on the dashboard. Design and open
-  questions: `docs/system-tab.md`.
-- `index.html` + `static/`: the UI. Tabs: Board, Performance, Processes, Health, System,
-  Terminal (the last two only when configured); the power menu lives in the header. `board.js` is the interactive board diagram (built once, updated
+  cross-origin (CORS); `--admin-url` / `--cockpit-url` on the dashboard. Every change needs the
+  unlock (`POST /api/unlock`, password checked by the helper's `checkpw`). Favorites live in
+  `/var/lib/xeon-admin`. Design and open questions: `docs/system-tab.md`.
+- `agent/xeon_unlock.py`: the sudo-like unlock shared by the terminal and the admin API:
+  `unix_chkpwd` (password on stdin), in-memory tokens (15 min from last use, bound to the
+  Tailscale login), 5 wrong passwords per 10 minutes.
+- `push.py` (Web Push: RFC 8291 encryption, VAPID, devices in `--state-dir`), `alerts.py` (what
+  becomes an alert), `admin_client.py` (the Jetson's own reads from the xeon's admin API:
+  `/api/overview` for alerts, `/api/unlocked` before destructive BMC actions). The page's
+  side: `static/alerts.js` (Settings, Alerts) and `static/sw.js` (shows notifications only,
+  served at `/sw.js`, caches nothing).
+- `index.html` + `static/`: the UI. Tabs: Board, Performance, Processes, System (its Health
+  section is the BMC event log and sensors; `#health` still works), Terminal (only when
+  configured); the power menu lives in the header. `board.js` is the interactive board diagram (built once, updated
   in place; PCIe cards in `CONFIG.slots`), `details.js` the board's detail panel and
   "needs attention" list, `perf.js` the Performance and Processes tabs (history ranges via
   `/api/history`), `app.js` header/power menu/health/settings/polling, `charts.js` shared
   helpers, `system.js` the System tab, `term.js` the Terminal tab (lazy-loads the vendored xterm.js: `static/xterm*.{js,css}`,
   unmodified, provenance in `third_party/xterm/README.md`), `demo.js` the in-browser simulation (`?demo`, or when no helper answers).
+  The password dialog (`XB.askPassword`) is in `app.js`; tokens stay in page memory only.
   `#cpu2` / `#slot-6` style hashes preselect a board part; `?range=24h` presets the charts.
   Phones (≤700 px): compact header, tabs as a bottom bar, and a portrait board drawing
   (`TALL` in `board.js`, rebuilt when the width crosses 700 px). Up to 900 px the Performance
@@ -73,10 +85,20 @@ defensively in `norm_snooping`).
 - **Web terminal (Rom asked on 2026-10-22).** Full shell access as rom is the point of it.
   Its locks must all stay: Unix socket only, peer must be uid 0 (tailscaled) per SO_PEERCRED,
   exact Origin allowlist, Tailscale-User-Login allowlist, Host allowlist. Never go back to
-  TCP with /proc/net/tcp owner lookups: a closed client's TIME_WAIT row reads uid 0. No password
-  was Rom's choice; don't add one unasked, and never weaken or skip a lock (`--dev` is for
-  laptop testing only, never in a unit file). Never log what's typed or printed. Shells never
-  run as root. The Jetson must never proxy terminal traffic.
+  TCP with /proc/net/tcp owner lookups: a closed client's TIME_WAIT row reads uid 0. Never
+  weaken or skip a lock (`--dev` is for laptop testing only, never in a unit file). Never log
+  what's typed or printed. Shells never run as root. The Jetson must never proxy terminal traffic.
+- **The unlock (Rom asked on 2026-10-22, against "a thief with my unlocked phone").** Opening
+  a shell and every System-tab change need rom's own login password, like sudo. Passwords go
+  only on stdin to `unix_chkpwd` (never argv, never logged, never stored, never in
+  localStorage); tokens are random, in memory, bound to the Tailscale login, 15 minutes from
+  last use. Keep both wrong-password limits (in-process and the helper's file). The helper
+  checks only the user in root-owned `/etc/xeon-admin/unlock-user` (uid >= 1000), never root.
+  The root helper keeps its own 15-minute unlock stamp (set by `checkpw`) and refuses every
+  change without it. Destructive BMC power actions need a one-use pass the xeon issues after
+  the unlock (`/api/grant`); the Jetson never sees the token. Only reset and power cycle may
+  skip it, and only when the admin API is unreachable AND the host agent has been silent for
+  60 s AND the BMC says power is on. Proceed only on "ok"; anything else refuses.
 - **System tab (Rom asked on 2026-10-22).** Same locks as the terminal plus CORS (echo only an
   allowed Origin, never credentials) and the `X-Xeon-Admin: 1` header on every request. The
   web service never runs as root and never gets broader sudo: the only privileged code is
@@ -84,7 +106,13 @@ defensively in `norm_snooping`).
   protected prefixes and never-stop set, loaded-unit check, fixed action list). Add an action
   to the helper and the API together, with tests that fake every command. Never pass user
   text to a shell. Logs and service data go into the DOM as text only. Every change is
-  logged with the Tailscale login; never log journal contents.
+  logged with the Tailscale login; never log journal contents. Boot on/off follows the same
+  rules (NEVER_STOP units can't be disabled); full upgrade always runs with `--no-remove`.
+- **Alerts (Rom asked on 2026-10-22: "from the app", not iMessage).** Web Push to the
+  installed PWA. Crypto only from python3-cryptography (Ubuntu's package on the Jetson),
+  never hand-rolled; keep the RFC 8291 test vector test. Subscription endpoints must stay on
+  the push-service allowlist (no SSRF), sends never follow redirects. The service worker
+  shows notifications and opens the dashboard; it must never cache or intercept fetches.
 - **Read-only by default.** Polling only reads. Machine controls (power, reset,
   identify) exist because Rom asked on 2026-10-16: they are off unless `--enable-controls`,
   each is a fixed command in `ipmi_source.CONTROL_ACTIONS` (no user input reaches argv),
@@ -101,8 +129,10 @@ defensively in `norm_snooping`).
 - **Untrusted strings.** BMC and host data go into the DOM as text (`XB.el` uses text
   nodes), never `innerHTML`. Scripts load only from `static/` (CSP `script-src 'self'`).
 - Keep it dependency-free (stdlib Python, no npm, no CDN) unless Rom asks. Exceptions
-  Rom approved: the `ipmitool` binary for the IPMI source, and xterm.js (6.0.0 +
-  fit addon) copied unmodified into `static/` for the Terminal tab (2026-10-22).
+  Rom approved: the `ipmitool` binary for the IPMI source, xterm.js (6.0.0 +
+  fit addon) copied unmodified into `static/` for the Terminal tab (2026-10-22), and
+  python3-cryptography (the distro package) on the Jetson for alerts (2026-10-22). Alerts
+  switch off cleanly without it.
 - Never pass the BMC password in argv (`-P`); use `-f file` or `-E` (IPMI_PASSWORD).
 - Writing style for docs: no em dashes.
 
@@ -122,7 +152,9 @@ On the xeon: `sudo ./deploy/install-xeon-agent.sh`, `sudo ./deploy/install-xeon-
 Terminal locally: `python3 agent/xeon_term.py --dev --port 8798 --allow-origin http://127.0.0.1:8797`
 plus `python3 xeon_bmc.py --demo --port 8797 --term-url ws://127.0.0.1:8798/term`.
 System tab locally: `python3 agent/xeon_admin.py --dev --port 8799 --allow-origin http://127.0.0.1:8797`
-plus `--admin-url http://127.0.0.1:8799` on the dashboard (reads this machine, changes simulated).
+plus `--admin-url http://127.0.0.1:8799 --public-url http://127.0.0.1:8797` on the dashboard
+(reads this machine, changes simulated). With `--dev` the password is `dev` for both the
+terminal and the admin API. Alerts locally: add `--state-dir /tmp/xb-state`.
 
 ## Ideas / backlog
 

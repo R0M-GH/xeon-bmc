@@ -4,9 +4,10 @@
     GET /term on a Unix socket   (WebSocket, RFC 6455)
 
 Runs as rom (xeon-term.service), so every shell is rom's own and sudo still asks for
-rom's password. Python 3.8+ standard library only. It listens only on a Unix socket in a
-directory only rom can open; `tailscale serve ... unix:<socket>` publishes it to the
-tailnet (never Funnel).
+rom's password. Opening a shell needs that same password too (Rom asked on 2026-10-22),
+or a token from an unlock in the last 15 minutes (xeon_unlock.py). Python 3.8+ standard
+library only. It listens only on a Unix socket in a directory only rom can open;
+`tailscale serve ... unix:<socket>` publishes it to the tailnet (never Funnel).
 
 A connection gets a shell only when all of these hold:
 - The process on the other end of the socket is root, i.e. tailscaled. The kernel reports
@@ -16,12 +17,19 @@ A connection gets a shell only when all of these hold:
   WebSocket to any address, so this is what stops other sites.
 - Tailscale-User-Login is one of --allow-user. tailscale serve sets that header itself,
   overwriting anything the client sends.
+- The first message carries rom's password, or a token from an unlock in the last 15
+  minutes for that same login. At most 5 wrong passwords per 10 minutes.
 
 --dev listens on TCP 127.0.0.1 for testing in a browser on a laptop. It skips the root
-and login checks (TCP can't tell who connected), so it refuses to run under systemd.
+and login checks (TCP can't tell who connected), takes the password "dev" instead of the
+real one, and refuses to run under systemd.
 
-Protocol: binary frames both ways carry terminal bytes. Text frames from the browser are
-JSON control messages: {"resize": [cols, rows]}.
+Protocol: the browser's first message is a text frame {"auth": {"password": "..."}} or
+{"auth": {"token": "..."}}. The answer is a text frame {"auth": "ok", "token": ...,
+"expires_in": s}, and then the shell starts, or {"auth": "denied", "reason":
+"password" | "expired" | "wait", "message": ..., "retry_after": s} and the connection
+closes (code 4001). After that, binary frames both ways carry terminal bytes, and text
+frames from the browser are JSON control messages: {"resize": [cols, rows]}.
 
   python3 xeon_term.py --listen /run/xeon-term/term.sock \\
       --allow-origin https://rom-jetson.<tailnet>.ts.net:8443 --allow-user LOGIN [--allow-host NAME]
@@ -33,10 +41,12 @@ import base64
 import binascii
 import fcntl
 import hashlib
+import hmac
 import json
 import os
 import pty
 import pwd
+import resource
 import select
 import signal
 import socket
@@ -50,6 +60,9 @@ import time
 import warnings
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import xeon_unlock  # noqa: E402
 
 # The forked child only resets two signals, chdirs and execs: nothing that can deadlock
 # on a lock another thread held at fork time.
@@ -68,7 +81,10 @@ STALE_AFTER_S = 300
 SEND_TIMEOUT_S = 60  # a peer that stops reading can't hang the session forever
 MAX_COLS, MAX_ROWS = 1000, 500
 OP_CONT, OP_TEXT, OP_BIN, OP_CLOSE, OP_PING, OP_PONG = 0x0, 0x1, 0x2, 0x8, 0x9, 0xA
-CLOSE_NORMAL, CLOSE_PROTOCOL, CLOSE_TOO_BIG = 1000, 1002, 1009
+CLOSE_NORMAL, CLOSE_PROTOCOL, CLOSE_TOO_BIG, CLOSE_LOCKED = 1000, 1002, 1009, 4001
+AUTH_TIMEOUT_S = 30  # the browser sends its password or token right after connecting: all of it
+# within this long, however the bytes trickle in (a timer closes the connection)
+DEV_PASSWORD = "dev"
 
 
 class ProtocolError(Exception):
@@ -266,6 +282,11 @@ def set_size(fd, cols, rows):
     fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
 
 
+# This process never writes a core file (a password may be in its memory for a moment);
+# shells get the limit rom had before. Set by main().
+SHELL_CORE_LIMIT = None
+
+
 def spawn_shell(shell, env, cwd):
     """Login shell on a new pty, leading its own session. -> (pid, master fd)."""
     pid, fd = pty.fork()
@@ -274,6 +295,8 @@ def spawn_shell(shell, env, cwd):
             # Python ignores these; a shell must get the defaults back (e.g. `yes | head`).
             signal.signal(signal.SIGPIPE, signal.SIG_DFL)
             signal.signal(signal.SIGXFSZ, signal.SIG_DFL)
+            if SHELL_CORE_LIMIT is not None:
+                resource.setrlimit(resource.RLIMIT_CORE, SHELL_CORE_LIMIT)
             os.chdir(cwd)
             os.execve(shell, ["-" + os.path.basename(shell)], env)
         finally:
@@ -385,11 +408,58 @@ def run_session(ws, shell, env, cwd):
 
 
 # --------------------------------------------------------------------------
+# Unlock: rom's password (or a recent token) before any shell
+# --------------------------------------------------------------------------
+def send_json(ws, obj):
+    ws.send(OP_TEXT, json.dumps(obj).encode())
+
+
+def authenticate(ws, cfg, login):
+    """Read the browser's first message and decide. -> "password" or "token" when a shell may
+    start (the browser already has its answer), None when not (and the answer is sent)."""
+    def deny(reason, message, retry_after=0):
+        send_json(ws, {"auth": "denied", "reason": reason, "message": message, "retry_after": retry_after})
+        return None
+
+    opcode, payload = ws.recv()
+    if opcode != OP_TEXT:
+        return deny("password", "send your password first")
+    try:
+        auth = json.loads(payload.decode("utf-8"))["auth"]
+    except (ValueError, KeyError, TypeError):
+        auth = None
+    if not isinstance(auth, dict):
+        return deny("password", "send your password first")
+    token, password = auth.get("token"), auth.get("password")
+    if not isinstance(token, str) and not xeon_unlock.password_ok(password):
+        return deny("password", "Type your password.")  # not a guess: doesn't count
+    if isinstance(token, str):
+        left = cfg.tokens.check(token, login)
+        if not left:
+            return deny("expired", "Locked again (15 minutes passed). Enter your password.")
+        send_json(ws, {"auth": "ok", "token": token, "expires_in": left})
+        return "token"
+    with cfg.auth_lock:  # one password check at a time, so the limit can't be raced
+        wait = cfg.limiter.wait_s()
+        if wait:
+            return deny("wait", f"Too many wrong passwords. Try again in {(wait + 59) // 60} min.", wait)
+        if not cfg.check_password(password):
+            cfg.limiter.failed()
+            return deny("password", "Wrong password.")
+        cfg.limiter.succeeded()
+    token, left = cfg.tokens.issue(login)
+    send_json(ws, {"auth": "ok", "token": token, "expires_in": left})
+    return "password"
+
+
+# --------------------------------------------------------------------------
 # HTTP: GET /term upgrades to a WebSocket; nothing else is served
 # --------------------------------------------------------------------------
 class Config:
-    def __init__(self, hosts, origins, users, dev=False, shell=None, peer_uids=frozenset({0})):
-        """peer_uids: who may connect to the Unix socket (root = tailscaled; tests use their own)."""
+    def __init__(self, hosts, origins, users, dev=False, shell=None, peer_uids=frozenset({0}),
+                 check_password=None):
+        """peer_uids: who may connect to the Unix socket (root = tailscaled; tests use their own).
+        check_password: password -> bool (default: this user's login password; "dev" with --dev)."""
         pw = pwd.getpwuid(os.getuid())
         self.peer_uids = frozenset(peer_uids)
         self.hosts = frozenset(LOCAL_HOSTS | {h.strip().lower().rstrip(".") for h in hosts if h.strip()})
@@ -399,6 +469,13 @@ class Config:
         self.shell = shell or pw.pw_shell or "/bin/sh"
         self.env = shell_env(pw, self.shell)
         self.cwd = pw.pw_dir if os.path.isdir(pw.pw_dir) else "/"
+        if check_password is None:
+            check_password = ((lambda p: isinstance(p, str) and hmac.compare_digest(p.encode(), DEV_PASSWORD.encode())) if dev
+                              else (lambda p: xeon_unlock.chkpwd(pw.pw_name, p)))
+        self.check_password = check_password
+        self.tokens = xeon_unlock.Tokens()
+        self.limiter = xeon_unlock.FailLimiter()
+        self.auth_lock = threading.Lock()
 
 
 def make_handler(cfg, max_sessions=MAX_SESSIONS):
@@ -448,13 +525,28 @@ def make_handler(cfg, max_sessions=MAX_SESSIONS):
                 self.send_header("Sec-WebSocket-Accept", accept_key(key))
                 self.end_headers()
                 self.close_connection = True
+                login = h.get("Tailscale-User-Login")
+                who = login or "local (--dev)"
+                ws = WebSocket(self.connection, self.rfile)
+                self.connection.settimeout(AUTH_TIMEOUT_S)
+                deadline = threading.Timer(AUTH_TIMEOUT_S, ws.close, args=(CLOSE_LOCKED, "too slow"))
+                deadline.start()
+                try:
+                    how = authenticate(ws, cfg, login)
+                except (ProtocolError, OSError, ConnectionError):
+                    how = None
+                finally:
+                    deadline.cancel()
+                if not how:
+                    print(f"term: no shell for {who} (locked)", flush=True)
+                    ws.close(CLOSE_LOCKED, "locked")
+                    return
                 self.connection.settimeout(None)
                 self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_SNDTIMEO,
                                            struct.pack("ll", SEND_TIMEOUT_S, 0))
-                who = h.get("Tailscale-User-Login") or "local (--dev)"
                 start = time.monotonic()
-                print(f"term: shell opened for {who}", flush=True)
-                run_session(WebSocket(self.connection, self.rfile), cfg.shell, cfg.env, cfg.cwd)
+                print(f"term: shell opened for {who} ({how})", flush=True)
+                run_session(ws, cfg.shell, cfg.env, cfg.cwd)
                 print(f"term: shell closed for {who} after {int(time.monotonic() - start)} s", flush=True)
             finally:
                 slots.release()
@@ -495,6 +587,9 @@ def main(argv=None):
     ap.add_argument("--dev", action="store_true",
                     help="testing only: TCP, no root-peer or Tailscale login checks; refused under systemd")
     args = ap.parse_args(argv)
+    global SHELL_CORE_LIMIT
+    SHELL_CORE_LIMIT = resource.getrlimit(resource.RLIMIT_CORE)
+    resource.setrlimit(resource.RLIMIT_CORE, (0, SHELL_CORE_LIMIT[1]))
     cfg = Config(args.allow_host, args.allow_origin, args.allow_user, args.dev, args.shell)
     if not cfg.origins:
         ap.error("--allow-origin is required (the dashboard's address)")
@@ -503,7 +598,8 @@ def main(argv=None):
             ap.error("--dev turns off the security checks; it can't run as a service")
         if args.port is None or args.listen:
             ap.error("--dev listens on TCP: give --port, not --listen")
-        print("xeon_term: --dev: TCP, NO root-peer or Tailscale login checks. Testing only.", flush=True)
+        print('xeon_term: --dev: TCP, NO root-peer or Tailscale login checks, password "dev". Testing only.',
+              flush=True)
         server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(cfg))
         server.daemon_threads = True
         where = f"ws://127.0.0.1:{server.server_address[1]}/term"

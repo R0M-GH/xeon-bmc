@@ -18,15 +18,20 @@ agent, and shows:
 - **Performance**: a task-manager view. CPU, memory, each disk and each network link on the
   left with a small graph; the selected one gets full charts (10 min, 1 h or 24 h) and stats
 - **Processes**: every process from the host agent, grouped by name, sortable and filterable
-- **Health**: the BMC event log (an alarm and its "cleared" entry show as one row with how long
-  it lasted) and the board sensors
-- **System**: services (restart, stop, start, their logs), updates (check, install, watch the
-  output), the system journal, and links into Cockpit. The power menu gains a clean
-  Restart OS / Shut down OS. Shown only when the xeon's admin API is installed
+- **System**: Health (the BMC event log, where an alarm and its "cleared" entry show as one row
+  with how long it lasted, and the board sensors), then, when the xeon's admin API is
+  installed: services (restart, stop, start, start at boot or not, their logs, favorites pinned
+  to the top), updates (check, install, full upgrade, watch the output), the system journal
+  (with a live follow mode), and links into Cockpit. The power menu gains a clean
+  Restart OS / Shut down OS. Changes ask for your password, like sudo
   (see [docs/system-tab.md](docs/system-tab.md))
 - **Terminal**: a real shell on the xeon in the page (xterm.js), with Esc, Tab, Ctrl and arrow
-  keys for phones. Shown only when the xeon's web terminal is installed (see below)
-- **Settings**: theme, units, refresh rate, and links (BMC web page, Cockpit, remote desktop)
+  keys for phones. Opening one asks for your password. Shown only when the xeon's web terminal
+  is installed (see below)
+- **Alerts**: notifications to the installed app on your phone or laptop when the xeon turns
+  off or stops answering, runs hot, logs a BMC alarm, a service fails, security updates wait,
+  or an update job finishes (Settings, Alerts)
+- **Settings**: theme, units, refresh rate, alerts, and links (BMC web page, Cockpit, remote desktop)
 
 **Demo:** open `index.html?demo` (or any copy of the page with no helper behind it) and
 it simulates a full boot in your browser.
@@ -87,6 +92,8 @@ Then open <http://127.0.0.1:8765>. Press F11 for full screen.
 | `--term-url` | The xeon's web terminal for the Terminal tab, e.g. `wss://xeon.<tailnet>.ts.net:8767/term` |
 | `--admin-url` | The xeon's admin API for the System tab, e.g. `https://xeon.<tailnet>.ts.net:8768` |
 | `--cockpit-url` | Cockpit, for the System tab's links (default: the admin API's host, port 9090) |
+| `--public-url` | This dashboard's own address (`https://rom-jetson.<tailnet>.ts.net:8443`): the Origin it uses to ask the xeon's admin API about alerts and the unlock |
+| `--state-dir` | Where alert keys and devices are kept (e.g. `/var/lib/xeon-bmc`); alerts are off without it |
 | `--demo` | Simulated data |
 
 ## Run it on the Jetson (always on, over Tailscale)
@@ -191,14 +198,16 @@ A connection gets a shell only when all of these hold:
 - the connection comes from `tailscaled`. The terminal listens only on a Unix socket, and
   the kernel reports which user connected (root, for tailscaled), so a local program can't
   fake its way in with the right headers;
-- the Host is local or the xeon's Tailscale name (DNS rebinding).
+- the Host is local or the xeon's Tailscale name (DNS rebinding);
+- the first message carries rom's password (checked by the same helper sudo's PAM uses), or
+  a token from an unlock in the last 15 minutes. Five wrong passwords lock it for 10 minutes.
 
-There is no password, by choice: anyone holding one of your unlocked, signed-in devices can
-open a shell. `sudo` still asks for rom's password. To keep a device out entirely, use a
-Tailscale ACL on port 8767. For local testing, `--dev` listens on TCP without the
-tailscaled and login checks (it refuses to run under systemd): `python3 agent/xeon_term.py
---dev --port 8767 --allow-origin http://127.0.0.1:8765`, then run the dashboard with
-`--term-url ws://127.0.0.1:8767/term`.
+The password protects against someone holding one of your unlocked, signed-in devices. The
+token lives only in the open page, so reloading it locks again. To keep a device out
+entirely, use a Tailscale ACL on port 8767. For local testing, `--dev` listens on TCP without
+the tailscaled and login checks and takes the password `dev` (it refuses to run under
+systemd): `python3 agent/xeon_term.py --dev --port 8767 --allow-origin http://127.0.0.1:8765`,
+then run the dashboard with `--term-url ws://127.0.0.1:8767/term`.
 
 ## Admin API (System tab)
 
@@ -206,8 +215,9 @@ tailscaled and login checks (it refuses to run under systemd): `python3 agent/xe
 updates and the journal but change nothing. Changes go through one root helper,
 `/usr/local/sbin/xeon-admin-helper`, which sudo lets only `xeon-admin` run and which checks
 every argument itself. Same locks as the terminal (Unix socket, tailscaled only, dashboard
-Origin, your Tailscale login), plus CORS. Install on the xeon, then re-run the Jetson
-installer:
+Origin, your Tailscale login), plus CORS. Reading needs nothing more; every change needs your
+password first (one unlock lasts 15 minutes from its last use, like sudo). Install on the
+xeon, then re-run the Jetson installer:
 
 ```bash
 cd ~/xeon-bmc && sudo ./deploy/install-xeon-admin.sh     # on the xeon (ends with self-checks)
@@ -217,8 +227,24 @@ cd ~/xeon-bmc && sudo ./deploy/install-jetson.sh        # on the Jetson
 Every change is logged with who asked: `journalctl -u xeon-admin`. Remove it with
 `sudo ./deploy/install-xeon-admin.sh --uninstall`. Design, rules and open questions:
 [docs/system-tab.md](docs/system-tab.md). Local testing: `python3 agent/xeon_admin.py --dev
---port 8768 --allow-origin http://127.0.0.1:8765` (reads this machine, changes are simulated),
-then the dashboard with `--admin-url http://127.0.0.1:8768`.
+--port 8768 --allow-origin http://127.0.0.1:8765` (reads this machine, changes are simulated,
+the password is `dev`), then the dashboard with `--admin-url http://127.0.0.1:8768
+--public-url http://127.0.0.1:8765`.
+
+## Alerts
+
+The dashboard on the Jetson sends notifications to the installed app (Web Push) when
+something needs you: the xeon turns off or stops answering, the BMC can't be reached, a
+temperature stays above its warning line, the BMC logs a warning or critical event, a service
+fails, security updates are waiting (at most once a day), a restart is needed, or an update
+job finishes. Turn them on per device in Settings, Alerts. On an iPhone that works only in the
+Home Screen app (Share, Add to Home Screen; iOS 16.4 or newer).
+
+Messages are encrypted for each device (RFC 8291) and signed with the dashboard's own key
+(VAPID); Apple's, Google's or Mozilla's push service delivers them and can't read them. It
+needs `python3-cryptography` (the Jetson installer adds it if missing) and `--state-dir`
+(the installer uses `/var/lib/xeon-bmc`). With `--admin-url` and `--public-url` it also reads
+the xeon's services and updates.
 
 ## Machine controls
 
@@ -234,7 +260,11 @@ Only Tailscale logins passed with `--control-user` may run them (the installer f
 yours). `tailscale serve` sets the `Tailscale-User-Login` header itself, so other tailnet
 devices or scripts can't fake it. Polling asks the BMC for User privilege only; Operator is
 requested just for an action you confirmed (the account itself still holds Operator). Destructive actions (shutdown, reset, power cycle, force off) make you type
-`xeon`. Every action is logged with the Tailscale user who clicked it
+`xeon`, and with the System tab installed they also need your password: the xeon gives the page
+a one-time pass for that action, which the dashboard checks with the xeon. Hard reset and Power
+cycle go ahead without it only when the xeon has provably stopped answering (admin API down,
+host agent silent for a minute, BMC power on): that's when a reset is needed, and a stuck OS
+can't check a password. Every action is logged with the Tailscale user who clicked it
 (`journalctl -u xeon-bmc`). There is no fan-mode button: Supermicro only lets Administrator
 change it, so use the BMC web page (Configuration, Fan Mode), or `sudo ipmitool raw 0x30 0x45 0x01 <mode>`
 on the xeon itself.
@@ -243,9 +273,9 @@ on the xeon itself.
 
 - **Read-only by default.** Polling only reads. Power, reset and identify controls exist only with `--enable-controls`, each behind a confirmation. It never changes BMC settings or clears logs.
 - **The System tab changes the OS** (services, updates, restart) through one root helper with a
-  fixed list of actions, behind the same locks as the terminal.
+  fixed list of actions, behind the same locks as the terminal, and only after your password.
 - **The Terminal tab is full access**, as rom, on purpose. It only appears with `--term-url`,
-  and the terminal service has its own locks (see Web terminal).
+  needs your password, and the terminal service has its own locks (see Web terminal).
 - **Local only.** The helper listens on `127.0.0.1` and only answers requests for
   `localhost`, `127.0.0.1` or names passed with `--allow-host` (blocks DNS rebinding).
   Never put a BMC on the public internet. For remote access, use Tailscale.

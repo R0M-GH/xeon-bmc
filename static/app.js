@@ -1,11 +1,14 @@
-/* Page core: preferences, header (power menu, status pills), Health tab, settings, polling. */
+/* Page core: preferences, header (power menu, status pills), the BMC health panel (in the
+   System tab), settings, the confirm and password dialogs, polling. */
 "use strict";
 (function (XB) {
   const { $, el, setText } = XB;
   const PREFS_KEY = "xeon-bmc-prefs";
   const DEFAULT_PREFS = Object.freeze({ theme: "system", units: "C", refresh: 1, eventFilter: "all", tab: "board",
     range: "10m", perfItem: "cpu", procGroup: true, procSort: { key: "cpu_pct", dir: -1 } });
-  const TABS = ["board", "performance", "processes", "health", "system", "terminal"];
+  const TABS = ["board", "performance", "processes", "system", "terminal"];
+  // Old names that now live inside another tab: #health is System, Health.
+  const TAB_ALIASES = { health: ["system", "health"] };
   const DAY = 86400;
 
   let prefs = loadPrefs();
@@ -20,7 +23,8 @@
   function loadPrefs() {
     try {
       const merged = { ...DEFAULT_PREFS, ...JSON.parse(localStorage.getItem(PREFS_KEY) || "{}") };
-      return { ...merged, tab: TABS.includes(merged.tab) ? merged.tab : "board",
+      const tab = TAB_ALIASES[merged.tab] ? TAB_ALIASES[merged.tab][0] : merged.tab;
+      return { ...merged, tab: TABS.includes(tab) ? tab : "board",
         range: XB.RANGES[merged.range] ? merged.range : "10m" };
     } catch (e) { return { ...DEFAULT_PREFS }; }
   }
@@ -102,7 +106,7 @@
       b.addEventListener("click", () => { closePowerMenu(); askConfirm(action, label, destructive); });
       return b;
     });
-    if (XB.system.available(s)) {  // clean restart/shutdown through the xeon's own OS
+    if (XB.system.adminAvailable(s)) {  // clean restart/shutdown through the xeon's own OS
       items.unshift(el("div", { class: "menu-head" }, "Hardware (BMC)"));
       items.push(el("div", { class: "menu-head" }, "Operating system"));
       [["reboot", "Restart OS", "Clean restart: services stop properly, then it boots again"],
@@ -118,6 +122,10 @@
     $("controls-note").textContent = c.enabled
       ? (c.demo ? "Demo mode: nothing is sent to a real machine." : "Each action asks first. Fan mode needs the BMC's Administrator account: use the BMC web page.")
       : "Controls are off. Start the dashboard with --enable-controls and give the BMC account Operator privilege.";
+    if (c.enabled && !c.demo && XB.system.adminAvailable(s)) {
+      $("controls-note").textContent += " Shut down, reset, power cycle and power off need your password. "
+        + "When the xeon's OS has stopped answering, Hard reset and Power cycle work without it.";
+    }
   }
   function openPowerMenu() {
     $("power-menu").hidden = false;
@@ -133,7 +141,7 @@
     if (refocus) $("power-btn").focus();
   }
 
-  /* ---------- health tab ---------- */
+  /* ---------- BMC health (System tab, Health section) ---------- */
   function renderEvents(s) {
     const keep = { all: () => true, warn: (k) => k === "warning" || k === "critical", crit: (k) => k === "critical" }[prefs.eventFilter] || (() => true);
     const ul = $("events"), items = (s.events || []).filter(e => keep(XB.sevKind(e.severity)));
@@ -204,13 +212,73 @@
     $("confirm").close();
     if (!p) return;
     if (p.resolve) { p.resolve(true); return; }
-    if (last && last.controls && last.controls.demo) { toast(`Demo: would run "${p.label}"`); return; }
+    if (last && last.controls && last.controls.demo && !XB.system.adminAvailable(last)) {
+      toast(`Demo: would run "${p.label}"`);
+      return;
+    }
+    const destructive = ((last && last.controls && last.controls.destructive) || []).includes(p.action);
     try {
-      const r = await fetch("api/control", { method: "POST", cache: "no-store",
-        headers: { "Content-Type": "application/json", "X-Xeon-BMC": "1" }, body: JSON.stringify({ action: p.action }) });
-      const data = await r.json().catch(() => ({}));
-      toast(data.message || `HTTP ${r.status}`, !(r.ok && data.ok));
+      // Destructive ones need a one-use pass from the xeon, after your password (the server checks).
+      let grant = destructive ? await XB.system.grantFor(p.action) : null;
+      if (grant === false) return;  // the password prompt was cancelled
+      let data = await sendControl(p.action, grant);
+      if (data.locked) {  // the unlock ran out in between: ask once more
+        grant = await XB.system.grantFor(p.action, true);
+        if (grant === false) return;
+        data = await sendControl(p.action, grant);
+      }
+      toast(data.message, !data.ok);
     } catch (e) { toast("Request failed: " + e.message, true); }
+  }
+  async function sendControl(action, grant) {
+    const headers = { "Content-Type": "application/json", "X-Xeon-BMC": "1" };
+    if (grant) headers["X-Xeon-Grant"] = grant;
+    const r = await fetch("api/control", { method: "POST", cache: "no-store", headers, body: JSON.stringify({ action }) });
+    const data = await r.json().catch(() => ({}));
+    return { ok: r.ok && data.ok, locked: r.status === 401 && data.locked, message: data.message || `HTTP ${r.status}` };
+  }
+
+  /* ---------- password dialog (shared by System, Terminal and the power menu) ---------- */
+  let unlocking = null;  // { verify, resolve } while the dialog is open
+  /** Ask for rom's password. verify(password) -> Promise<{ok, message}> does the real check
+      (the xeon); the dialog stays open on a wrong one. Resolves true once verified, false if
+      cancelled. The password is never stored: the field is cleared as soon as it's sent. */
+  XB.askPassword = ({ title = "Enter your password", text = "", user = "", verify }) => new Promise((resolve) => {
+    if (unlocking) unlocking.resolve(false);
+    unlocking = { verify, resolve };
+    $("unlock-title").textContent = title;
+    $("unlock-text").textContent = text;
+    $("unlock-user").value = user || "xeon";  // lets password managers file it under one name
+    $("unlock-pw").value = "";
+    $("unlock-err").textContent = "";
+    $("unlock-ok").disabled = false;
+    if (!$("unlock").open) $("unlock").showModal();
+    $("unlock-pw").focus();
+  });
+  async function submitPassword(e) {
+    e.preventDefault();  // never a real form submission (the CSP forbids those anyway)
+    const u = unlocking, pw = $("unlock-pw").value;
+    if (!u || !pw) return;
+    $("unlock-pw").value = "";
+    $("unlock-ok").disabled = true;
+    $("unlock-err").textContent = "Checking…";
+    let r;
+    try { r = await u.verify(pw); } catch (err) { r = { ok: false, message: err.message }; }
+    if (unlocking !== u) return;  // cancelled meanwhile
+    $("unlock-ok").disabled = false;
+    if (r && r.ok) {
+      unlocking = null;
+      $("unlock").close();
+      u.resolve(true);
+      return;
+    }
+    $("unlock-err").textContent = (r && r.message) || "Wrong password.";
+    $("unlock-pw").focus();
+  }
+  function cancelUnlock() {
+    const u = unlocking;
+    unlocking = null;
+    if (u) u.resolve(false);
   }
   function toast(msg, err) {
     const t = $("toast");
@@ -222,22 +290,24 @@
   }
 
   /* ---------- tabs ---------- */
-  // The Terminal and System tabs exist only when the dashboard knows those xeon services
-  // (--term-url, --admin-url).
+  // The Terminal tab exists only when the dashboard knows the xeon's terminal (--term-url).
+  // System is always there (BMC health); its software sections need --admin-url.
   function syncServiceTabs(s) {
-    [["terminal", XB.term.available(s)], ["system", XB.system.available(s)]].forEach(([tab, avail]) => {
-      if ($("tab-btn-" + tab).hidden === avail) $("tab-btn-" + tab).hidden = !avail;
-      if (!avail && prefs.tab === tab) setTab("board");
-    });
+    const avail = XB.term.available(s);
+    if ($("tab-btn-terminal").hidden === avail) $("tab-btn-terminal").hidden = !avail;
+    if (!avail && prefs.tab === "terminal") setTab("board");
   }
   function setTab(tab, fromHash) {
+    const alias = TAB_ALIASES[tab];
+    if (alias) [tab] = alias;
     if (!TABS.includes(tab)) return;
     if (!fromHash) history.replaceState(null, "", "#" + tab);
     if (tab !== prefs.tab) setPrefs({ tab });
+    if (alias) XB.system.show(alias[1]);
   }
   function applyHash() {
     const h = decodeURIComponent(location.hash.slice(1));
-    if (TABS.includes(h)) { setTab(h, true); return; }
+    if (TABS.includes(h) || TAB_ALIASES[h]) { setTab(h, true); return; }
     if (h && XB.board.meta(h)) {  // e.g. #cpu2, #slot-6
       setTab("board", true);
       if (XB.board.selected !== h) XB.board.select(h);
@@ -260,11 +330,11 @@
       board: [() => XB.board.update(s), () => XB.renderDetail(s)],
       performance: [() => XB.renderPerformance(s)],
       processes: [() => XB.renderProcesses(s)],
-      health: [() => renderEvents(s), () => renderSensors(s)],
       terminal: [() => XB.term.update(s)],
-      system: [() => XB.system.update(s)],
+      system: [() => XB.system.update(s), ...(XB.system.view() === "health" ? [() => renderEvents(s), () => renderSensors(s)] : [])],
     };
-    const panels = [() => renderHeader(s), () => syncServiceTabs(s), () => { if (!$("power-menu").hidden) renderPowerMenu(s); },
+    const panels = [() => renderHeader(s), () => syncServiceTabs(s), () => XB.system.sync(s),
+      () => { if (!$("power-menu").hidden) renderPowerMenu(s); },
       ...byTab[prefs.tab]];
     panels.forEach(fn => { try { fn(); } catch (e) { console.error("render:", e); } });
     if (focusKey) {
@@ -333,7 +403,7 @@
         if (items.length) { e.preventDefault(); items[(i + d + items.length) % items.length].focus(); }
       }
     });
-    $("chip-health").addEventListener("click", () => setTab("health"));
+    $("chip-health").addEventListener("click", () => setTab("health"));  // System, Health
     $("chip-host").addEventListener("click", () => setTab("performance"));
     const tabBtns = TABS.map(t => $("tab-btn-" + t));
     tabBtns.forEach((b) => {
@@ -361,6 +431,9 @@
     $("confirm-cancel").addEventListener("click", () => { cancelPending(); $("confirm").close(); });
     $("confirm").addEventListener("close", cancelPending);  // Escape, or closed any other way
     $("confirm-ok").addEventListener("click", runPending);
+    $("unlock-form").addEventListener("submit", submitPassword);
+    $("unlock-cancel").addEventListener("click", () => { cancelUnlock(); $("unlock").close(); });
+    $("unlock").addEventListener("close", () => { $("unlock-pw").value = ""; cancelUnlock(); });
     matchMedia("(prefers-color-scheme: light)").addEventListener("change", () => { if (prefs.theme === "system") applyPrefs(); });
     window.addEventListener("resize", () => { if (last) render(last); });
     setInterval(() => setText($("clock"), new Date().toLocaleTimeString([], { hour12: false })), 250);

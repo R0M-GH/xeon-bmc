@@ -1,6 +1,8 @@
 /* Terminal tab: a shell on the xeon (agent/xeon_term.py) over a WebSocket, drawn by xterm.js.
    xterm.js loads the first time the tab opens. The shell lives as long as the connection:
-   switching tabs keeps it, reloading the page or Disconnect ends it (use tmux to keep work). */
+   switching tabs keeps it, reloading the page or Disconnect ends it (use tmux to keep work).
+   Opening a shell needs rom's password, like sudo; the answer includes a token that opens
+   more shells for 15 minutes after its last use. It lives only in this page's memory. */
 "use strict";
 (function (XB) {
   const { $, el, setText } = XB;
@@ -9,6 +11,7 @@
     ["↑", "A"], ["↓", "B"], ["←", "D"], ["→", "C"]];
   const enc = new TextEncoder();
   let url = null, term = null, fit = null, ws = null, loading = null, opened = false, themeKey = "";
+  let token = null, tokenUntil = 0;
 
   function loadScript(src) {
     return new Promise((resolve, reject) => {
@@ -70,32 +73,64 @@
     refit();
   }
 
+  const LOCKED = "Locked. Press Connect and enter your password";
   function connect() {
     if (!url || (ws && ws.readyState <= 1)) return;
+    if (token && Date.now() < tokenUntil) {
+      open({ token }).then(r => { if (!r.ok && r.reason === "expired") askPassword(); });
+      return;
+    }
+    askPassword();
+  }
+  function askPassword() {
+    setStatus(LOCKED, "idle");
+    XB.askPassword({ title: "Open a terminal",
+      text: "A shell on the xeon as rom. It stays unlocked for 15 minutes after you last use it, like sudo.",
+      verify: (password) => open({ password }) }).then(ok => { if (!ok && !ws) setStatus(LOCKED); });
+  }
+  /** One connection: send the password or token first. -> Promise<{ok, message, reason}>,
+      settled by the server's answer (the shell then starts) or by the connection failing. */
+  function open(auth) {
     setStatus("Connecting…", "idle");
-    loadXterm().then(() => {
+    return loadXterm().then(() => new Promise((resolve) => {
       ensureTerm();
       term.reset();
       const sock = new WebSocket(url);
       sock.binaryType = "arraybuffer";
       ws = sock;
-      let gotIn = false;
-      sock.onopen = () => {
-        gotIn = true;
+      let authed = false, settled = false;
+      const settle = (r) => { if (!settled) { settled = true; resolve(r); } };
+      sock.onopen = () => sock.send(JSON.stringify({ auth }));
+      sock.onmessage = (e) => {
+        if (authed) {
+          if (typeof e.data !== "string") term.write(new Uint8Array(e.data));
+          return;
+        }
+        let m = {};
+        try { m = JSON.parse(typeof e.data === "string" ? e.data : ""); } catch (err) { /* not an answer */ }
+        if (m.auth !== "ok") {
+          if (m.reason === "expired") token = null;
+          settle({ ok: false, reason: m.reason, message: m.message || "Locked." });
+          return;
+        }
+        authed = true;
+        token = m.token;
+        tokenUntil = Date.now() + (m.expires_in || 0) * 1000;
         setStatus("Connected to the xeon", "live");
         refit();
         sendSize();
         term.focus();
+        settle({ ok: true });
       };
-      sock.onmessage = (e) => { if (typeof e.data !== "string") term.write(new Uint8Array(e.data)); };
       sock.onclose = (e) => {
+        settle({ ok: false, message: "Couldn't connect. On the xeon: systemctl status xeon-term" });
         if (ws !== sock) return;
         ws = null;
-        if (!gotIn) setStatus("Couldn't connect. On the xeon: systemctl status xeon-term", "bad");
+        if (!authed) setStatus(e.code === 4001 ? LOCKED : "Couldn't connect. On the xeon: systemctl status xeon-term", e.code === 4001 ? null : "bad");
         else if (e.code === 1000) setStatus("Shell exited. Press Enter or Connect for a new one");
         else setStatus("Disconnected. Press Enter or Connect for a new shell", "bad");
       };
-    }).catch(err => setStatus(err.message, "bad"));
+    })).catch(err => { setStatus(err.message, "bad"); return { ok: false, message: err.message }; });
   }
   function disconnect() {
     if (!ws) return;

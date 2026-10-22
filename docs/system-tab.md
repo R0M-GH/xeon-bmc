@@ -1,201 +1,270 @@
 # System tab: design, prototype and things to decide
 
-Status on 2026-10-22: a working prototype on the branch `system-tab`, not installed yet.
-The live dashboard on the Jetson is unchanged.
+Status on 2026-10-22, second round: Rom answered the ten questions from the first prototype,
+and this version builds what he asked for. It's on the branch `system-tab`, not installed
+yet. The live dashboard on the Jetson is unchanged.
 
-## What Rom asked for
+## What Rom decided (round 1's questions)
 
-- Software-level controls on the dashboard: restart (in the power menu), install updates,
-  restart services.
-- A whole section that does what Cockpit does.
-- A backup of the current setup first, with nothing personal going to GitHub.
+| # | Question | Decision | Done in this version |
+|---|---|---|---|
+| 1 | Name and place | Merge Health into System | Yes: System has a Health section; five tabs on phones |
+| 2 | Protected services, favorites | List is right; favorites shown at the top of the same list | Yes: a star on each row |
+| 3 | No password for changes | Ask for the user password, like sudo, for the terminal, restart, shut down and updates | Yes, for every change (see below) |
+| 4 | Enable or disable at boot | Yes | Yes |
+| 5 | Full upgrade | Yes | Yes, never removes packages |
+| 6 | Notifications | Yes, from the app itself (like ntfy, not iMessage) | Yes: Web Push to the installed app |
+| 7 | Live logs | Yes | Yes: a Follow button |
+| 8 | More sections | Yes: Docker first, then disk health | Not yet: Docker isn't installed on the xeon (Phase 1) |
+| 9 | Git history | "How would we clean it up?" | Explained below; nothing changed |
+| 10 | Cockpit | Keep it | Kept |
 
-## What the prototype does
+## What's in it now
 
-### A new System tab (between Health and Terminal)
+### One System tab (Health is inside it)
 
-At the top, six tiles. Click one to jump to its section.
+At the top, the tiles: **Hardware** (open BMC alarms, or OK), then System, Up, Services,
+Updates, Restart, Auto updates. Click one to jump to its section. Below them, five sections:
 
-| Tile | Shows |
+- **Health**: the BMC event log and the sensors, as the old Health tab had them. The header's
+  Health pill and old `#health` links open it. It works even without the admin service.
+- **Services**: every service with its state and whether it starts at boot.
+  - **Favorites**: tap the star on a row and it moves to the top of the same list, above a line.
+    Favorites are kept on the xeon, so the phone and the laptop see the same ones.
+  - **Start at boot**: the "starts at boot" / "manual" text is a button when it can change.
+  - Buttons: Restart, Stop, Start, Logs.
+- **Updates**: Check, Install, and when packages are held back, **Install held-back too**
+  (a full upgrade). The job's output shows live.
+- **Logs**: the journal with level, time, service and text filters, and **Follow**: new lines
+  appear at the top every few seconds, like `journalctl -f`.
+- **Cockpit**: links into Cockpit for everything else.
+
+### Your password, like sudo
+
+Every change asks for your password the first time, then stays unlocked for 15 minutes after
+you last use it. That's the same as sudo. The button in the System tab's top right says
+**Locked** or **Unlocked · 12 min · Lock**; click it to lock right away.
+
+This covers:
+
+- **System:** restart, stop and start services; start at boot on or off; check for updates;
+  install updates and the full upgrade.
+- **Power menu, OS:** Restart OS and Shut down OS.
+- **Power menu, hardware (BMC):** Shut down, Hard reset, Power cycle and Force power off. The
+  xeon gives the page a one-time pass for that one action, and the Jetson checks it with the
+  xeon, so the Jetson never sees your unlock. Power on and Identify LED never need it.
+  - **When the xeon is stuck:** Hard reset and Power cycle (only those two) go ahead without
+    the password, but only when all three are true: the admin service doesn't answer, the
+    xeon's separate monitoring agent has been silent for a full minute, and the BMC says it's
+    powered on. A stuck OS can't check a password, and that's exactly when you need a reset.
+    Slowing down one service isn't enough to trigger it.
+- **Terminal:** opening a shell. Within the 15 minutes, a new shell opens without asking again.
+
+Reading never asks: services, updates, logs, health.
+
+How it works:
+
+- **The password is checked on the xeon itself**, by the same program sudo's login check uses
+  (`unix_chkpwd`). It's your normal password; nothing new to remember. Password managers
+  (iCloud Keychain, Face ID fill) can fill it in.
+- **It's never stored or logged.** It travels over the tailnet's HTTPS to the xeon once, goes to
+  the checker on its input (never on a command line), and is thrown away. What's kept is a
+  random token, only in the open page's memory: reloading the page locks again.
+- **Wrong passwords are limited:** after 5 in 10 minutes, unlocking pauses until the oldest
+  ages out. The root helper counts too, in a file, so restarting the service doesn't reset
+  it. Only real wrong passwords count, not glitches. If you ever lock yourself out, wait 10
+  minutes, or on the xeon: `sudo rm /run/xeon-admin-helper/fails.json`.
+- **The root helper checks too.** It refuses any change unless it saw your right password in
+  the last 15 minutes. So even if someone took over the web service, they'd still need your
+  password.
+- **The token belongs to your Tailscale login.** It's useless from anyone else's.
+- **The terminal and the System tab unlock separately** (two services). One prompt each,
+  each good for 15 minutes. Together that's at most 10 wrong guesses per 10 minutes.
+
+What it protects against: someone holding your unlocked, signed-in phone or laptop. It can't
+help if that person also knows your password, or if they come within 15 minutes of your last
+change.
+
+### Alerts on your phone (from the app)
+
+The dashboard on the Jetson watches and sends a notification to the installed app (the
+dashboard on your Home Screen) when:
+
+| What | When |
 |---|---|
-| System | OS name, hostname, kernel |
-| Up | time since the last start |
-| Services | how many are running, or how many failed (red) |
-| Updates | how many are waiting, how many are security fixes (yellow) |
-| Restart | whether an update needs a restart; click to restart the OS |
-| Auto updates | whether security fixes install by themselves (they do: unattended-upgrades is on) |
+| The xeon turned off / is on again | the BMC reports the power changed |
+| The xeon isn't answering | powered on, but the OS silent for 3 minutes (stuck?) |
+| Can't reach the BMC | 5 minutes without an answer (cable, BMC, or the breaker) |
+| A temperature is hot | above its warning line for 2 minutes; again when it's back to normal |
+| A BMC warning or critical event | a new one in the event log |
+| A service failed | a new failure (each service once, until it recovers) |
+| Security updates are waiting | at most once a day |
+| A restart is needed | once, when an update asks for it |
+| An update job finished or failed | when one you started ends |
 
-Below that, four sections:
+Turn it on for each device in **Settings, Alerts**, then **Send a test**. On the iPhone this
+works only in the Home Screen app (Share, Add to Home Screen, then open it from there; iOS
+16.4 or newer). Tapping a notification opens the dashboard.
 
-- **Services**: every system service with its state (Running, Failed, Stopped, Done) and
-  whether it starts at boot. Filter by All, Running, Failed or Stopped, or by name.
-  Buttons: Restart, Stop, Start (each asks first) and Logs (opens Logs for that service).
-- **Updates**: every package waiting, security fixes first. "Check for updates" runs
-  `apt update`. "Install updates" runs `apt upgrade` and shows its output live while it
-  runs. Packages that need a bigger upgrade are listed as held back.
-- **Logs**: the system journal, newest first. Level (Errors, Warnings, Everything), time
-  (1 h, 24 h, this boot, 7 days), one service, and text search.
-- **Cockpit**: links straight to the Cockpit pages for everything the tab doesn't do yet
-  (storage, networking, accounts, enable or disable at boot, and more).
+How it works: this is standard Web Push, the same thing ntfy uses for its web app, but built
+in. The dashboard encrypts each message for your device and Apple's push service delivers it
+without being able to read it. No account, no app store app, no third-party service. It
+needs `python3-cryptography`, which Ubuntu already has on the Jetson.
 
-### The power menu gets an "Operating system" section
-
-| Item | What happens |
-|---|---|
-| Restart OS | Debian stops every service properly, then the xeon boots again |
-| Shut down OS | Debian stops every service properly, then powers off |
-
-Both make you type `xeon` to confirm, like the BMC's destructive actions. The old items are
-now headed "Hardware (BMC)". The difference: BMC "Hard reset" is like pressing the reset
-button, while "Restart OS" is a normal restart.
-
-### Screens
-
-Desktop and phone screenshots from the local prototype (this laptop's services, not the
-xeon's) were checked for: tiles, services, updates, logs, Cockpit links, the power menu,
-the confirm dialog, and the phone layout (tiles two across, rows stacked, six tabs in the
-bottom bar).
-
-## How it works
+## How it fits together
 
 ```
- your browser ──(page)──────────────────────── Jetson: dashboard (xeon-bmc.service)
-      │                                         only says where the xeon's API is
-      └──(HTTPS, tailnet only)──> tailscaled on the xeon
-                                     │ Unix socket /run/xeon-admin/admin.sock
-                                     ▼
-                       xeon-admin.service  (user xeon-admin: can read, can't change)
-                                     │ sudo, one rule
-                                     ▼
-                       /usr/local/sbin/xeon-admin-helper  (root, checks everything again)
-                                     │
-                       systemctl, apt-get (in its own background unit), systemctl reboot
+ your browser ──(page)──────────────────────────── Jetson: dashboard (xeon-bmc.service)
+      │                                              alerts ──> Apple/Google push ──> your phone
+      │                                              asks the xeon: overview, "is this unlocked?"
+      ├──(HTTPS, tailnet only)──> xeon: terminal (as rom)  ── password check (unix_chkpwd)
+      └──(HTTPS, tailnet only)──> xeon: admin API (user xeon-admin, can only read)
+                                        │ sudo, one rule
+                                        ▼
+                         /usr/local/sbin/xeon-admin-helper (root): checks everything again,
+                         including the password (checkpw)
 ```
-
-- **Reading** (services, updates, logs) needs no special rights. The service runs as its
-  own user, `xeon-admin`, who can only read. The journal is readable through the
-  `systemd-journal` group.
-- **Changing** anything goes through one small root program, the helper. `sudo` lets the
-  `xeon-admin` user, and nobody else, run it without a password. The helper only knows five
-  actions: start, stop or restart a service; check for updates; install updates; restart;
-  shut down. It checks every argument again itself, so even a fooled web service can't
-  make it do anything else.
-- **Update installs** run as a separate background job (`xeon-admin-job-<time>`), so
-  closing the page doesn't stop them. Their output goes to the journal and shows in the tab.
-- **Restart and shutdown** are scheduled 5 seconds out, so the dashboard gets its answer first.
-
-### Locks (same as the Terminal)
-
-The browser talks to the xeon directly. The Jetson only tells the page the address, so even
-a broken Jetson can't send commands to the xeon. A request is answered only if all of
-these hold:
-
-1. It came through tailscaled. The service only listens on a Unix socket, and the kernel
-   reports who connected.
-2. It comes from the dashboard page (exact Origin). Other websites can't use it.
-3. It carries your Tailscale login, which tailscaled sets itself.
-4. It carries the header `X-Xeon-Admin: 1`. Browsers then ask permission first (CORS),
-   and only the dashboard's address gets it.
-
-There's no password, matching what you picked for the Terminal.
 
 ### What the dashboard may and may not touch
 
 | Rule | Services |
 |---|---|
-| Never touched | anything starting with `systemd-`, `dbus`, `polkit`, `user@`, `getty@` and the other console logins, `modprobe@` (loads kernel modules), `debug-shell` (a root shell), `plymouth`, `rc-local`, `cloud-`, and the dashboard's own jobs |
-| Restart only, never stop | `tailscaled`, `xeon-admin`, `ssh` (service and socket), `cockpit` (service and socket), `NetworkManager`, `networking`, `wpa_supplicant`. Stopping these would cut off the dashboard or the way back in |
-| Template services (`name@something`) | refused unless listed (none yet). The part after `@` goes into the command, so each one needs a look first |
-| Everything else | start, stop, restart |
-
-The helper also:
-- applies the rules to the real service, not the name typed, so an alias like `udev.service`
-  is judged as `systemd-udevd.service`;
-- only touches services installed the normal way (`/usr/lib/systemd/system` or
-  `/etc/systemd/system`);
-- refuses Restart OS or Shut down OS while updates are installing, or when one is already
-  scheduled.
-
-A security review (an independent second pass) checked all of this. It found no way from
-the web service to arbitrary root. Its findings are all fixed: the alias and template
-loopholes above, restart during an update, and an installer self-check that could have
-rebooted the xeon (it now only asks about a service that doesn't exist).
+| Never touched | anything starting with `systemd-`, `dbus`, `polkit`, `user@`, `getty@` and the other console logins, `modprobe@`, `debug-shell`, `plymouth`, `rc-local`, `cloud-`, and the dashboard's own jobs |
+| Restart only: never stopped or turned off at boot | `tailscaled`, `xeon-admin`, `ssh` (service and socket), `cockpit` (service and socket), `NetworkManager`, `networking`, `wpa_supplicant` |
+| Template services (`name@something`) | refused unless listed (none yet) |
+| Start at boot on/off | only between "enabled" and "disabled"; static, masked and other states are left alone |
+| Everything else | start, stop, restart, boot on/off |
 
 ## Files
 
 | File | Where it runs | What it is |
 |---|---|---|
-| `agent/xeon_admin.py` | xeon | the API (reads, checks requests, calls the helper) |
-| `agent/xeon_admin_helper.py` | xeon, as root | the only code that changes anything |
-| `deploy/xeon-admin.service` | xeon | systemd unit, user `xeon-admin` |
-| `deploy/install-xeon-admin.sh` | xeon | installer with self-checks, and `--uninstall` |
+| `agent/xeon_unlock.py` | xeon | the password check, tokens and wrong-password limit |
+| `agent/xeon_term.py` | xeon, as rom | the terminal; now asks for the password first |
+| `agent/xeon_admin.py` | xeon | the API (reads, unlock, favorites, calls the helper) |
+| `agent/xeon_admin_helper.py` | xeon, as root | the only code that changes anything, and checks the password |
+| `push.py`, `alerts.py`, `admin_client.py` | Jetson | alerts, and the Jetson's questions to the xeon |
 | `static/system.js` | browser | the System tab |
-| `static/app.js` | browser | power menu section, shared confirm dialog |
-| `deploy/install-jetson.sh` | Jetson | passes `--admin-url` and `--cockpit-url` |
-| `tests/test_xeon_admin.py` | anywhere | tests; nothing real is run (systemctl, apt and sudo are faked) |
+| `static/term.js` | browser | the Terminal tab |
+| `static/alerts.js`, `static/sw.js` | browser | Settings, Alerts; the background script that shows them |
+| `static/app.js` | browser | the password dialog, power menu |
+| `deploy/*` | both | units and installers |
 
 ## Installing it (when you're happy with it)
 
-The prototype is already copied to `~/xeon-bmc-next` on both machines. Your current
-`~/xeon-bmc` folders are untouched.
+All three steps update things that are running. Do them in this order.
 
-1. On the **xeon**: `cd ~/xeon-bmc-next && sudo ./deploy/install-xeon-admin.sh`.
-   Check: the end says `All checks passed`. Those checks change nothing; they prove the locks:
-   - root without the dashboard is refused;
-   - your account is refused;
-   - the sudo rule works;
-   - you can't use the helper without a password.
-2. On the **Jetson**: `cd ~/xeon-bmc-next && sudo ./deploy/install-jetson.sh`.
-   Check: it prints `System tab on: https://xeon.<tailnet>:8768`.
-3. Reload the dashboard (Ctrl+Shift+R). A System tab appears.
-4. First real test, harmless: Services, find `cron`, Restart. Then Updates, Check for updates.
+1. **xeon, admin API:** `cd ~/xeon-bmc-next && sudo ./deploy/install-xeon-admin.sh`
+   - Check: it ends with `All checks passed`. Two checks are new: the helper refuses a change
+     while locked, and a wrong password gets "wrong password".
+   - It then offers to test your real password: type it, or press Enter to skip. If you type
+     it, it should say `password accepted`.
+2. **xeon, terminal:** `cd ~/xeon-bmc-next && sudo ./deploy/install-xeon-term.sh`
+   - This restarts the terminal service, so any open dashboard terminal closes.
+   - Check: `Check passed`.
+3. **Jetson:** `cd ~/xeon-bmc-next && sudo ./deploy/install-jetson.sh`
+   - Check: it prints `System tab on: ...`. In `journalctl -u xeon-bmc -n 20` you should see
+     `Alerts on: 0 device(s)`.
+4. **Reload the dashboard** (Ctrl+Shift+R) and try:
+   - System, Services: star `cron`, then Restart it. It asks for your password once.
+   - Terminal: it asks for your password, then opens a shell.
+   - On the iPhone, in the Home Screen app: Settings, Alerts, Turn on, then Send a test.
+
+The copy in `~/xeon-bmc-next` on both machines is this version. Your `~/xeon-bmc` folders
+still hold the current one.
 
 ### Going back
 
-- Remove the admin service: on the xeon, `sudo ./deploy/install-xeon-admin.sh --uninstall`.
-- Go back to the exact dashboard that ran before this work: the git tag `deployed-2026-10-22`.
-  `cd ~/xeon-bmc && sudo ./deploy/install-jetson.sh` reinstalls it; that folder still holds it.
+- Admin service: on the xeon, `sudo ./deploy/install-xeon-admin.sh --uninstall`.
+- Terminal and dashboard: run the installers again from `~/xeon-bmc` (the old version).
+- The exact dashboard before all of this: the git tag `deployed-2026-10-22`.
 
-## Backup and personal info (done before this work)
+## Git history: how a cleanup would work (question 9)
 
-- **The running version is tagged** `deployed-2026-10-22` (commit d089791) and pushed. The
-  files installed on the Jetson and the xeon were compared against it: identical.
-- **A full snapshot of both machines** is in the homelab repo at
-  `backups/2026-10-22-before-system-tab/` (on this laptop only, kept out of git). It holds:
-  - the installed app on both machines;
-  - the service files, configs and `tailscale serve` setup;
-  - the dashboard's state right then (what the BMC reported, including its event log).
+What's in the old commits: your tailnet name (in one test file, fixed since), and your name and
+email as the author of every commit. The repo is private, so none of it is visible now. There's
+no password, key or serial number anywhere.
 
-  It contains your tailnet name and Tailscale login, so it stays off GitHub.
-- **A true BMC settings backup** (users, network, alerts) can only be made by you, in the BMC
-  web page: Maintenance, IPMI Configuration, Save. That file holds password hashes, so
-  keep it out of git too.
-- **Scan of the GitHub repo** (`R0M-GH/xeon-bmc`, private), every file in every commit:
-  - Your tailnet name was in one test file. It's now a placeholder on this branch, but it's
-    still in old commits.
-  - Your name and email are the author of your
-    own commits. That's normal for git, but visible if the repo ever goes public.
-  - No passwords, keys, serial numbers or MAC addresses.
+One thing worth knowing: the tailnet name is less secret than it looks. Every HTTPS
+certificate Tailscale gets for `xeon` and `rom-jetson` is published in the public
+certificate-transparency logs, which include the full name. The email is the part worth
+hiding.
 
-## To discuss tomorrow
+If the repo ever goes public, the cleanup is:
 
-1. **Name and place.** "System" next to "Terminal"? Or put the Terminal inside System?
-   Phones now have six tabs at the bottom. It fits on an iPhone but it's tight.
-2. **Protected services.** Is the never-touch / restart-only list right? Should some
-   services (Docker, the Minecraft server later) be marked "favorites" and shown first?
-3. **No password for changes.** Same choice as the Terminal: anyone holding your unlocked,
-   signed-in phone or laptop could restart the xeon. Options: keep it, ask for a PIN only
-   for Restart OS / Shut down OS / Install updates, or limit them to the laptop with a
-   Tailscale ACL.
-4. **Enable or disable at boot.** Not in the prototype (Cockpit does it). Add it?
-5. **Full upgrade** (`apt full-upgrade`, needed for some kernel updates) isn't offered;
-   held-back packages point to the Terminal. Add a button?
-6. **Notifications.** Tell you when a service fails or a security update waits? (The
-   dashboard only shows it while open.)
-7. **Live logs.** Logs refresh on demand. A "follow" mode like `journalctl -f`?
-8. **More sections** later: storage (SMART health, mounts), Docker containers, users.
-9. **Git history.** Leave it as is (the repo is private), or rewrite it to drop the tailnet
-   name and use GitHub's no-reply email, before it ever goes public?
-10. **Cockpit.** Keep it as the backup way in, or remove it once the System tab covers
-    enough? It runs as root behind your login, which is a bigger thing to keep safe than
-    this tab.
+1. **On GitHub:** Settings, Emails, turn on **Keep my email addresses private** and **Block
+   command line pushes that expose my email**. GitHub gives you a no-reply address
+   (`<id>+<username>@users.noreply.github.com`).
+2. **For new commits:** `git config --global user.email "<that no-reply address>"`.
+3. **Rewrite the old ones** with `git filter-repo` (a well-known tool, `pip install
+   git-filter-repo`):
+   - `--mailmap` turns the old email into the no-reply one;
+   - `--replace-text` turns the tailnet name into `tail0000` in every file of every commit.
+4. **Force-push** every branch and tag (`git push --force --all && git push --force --tags`).
+
+What it costs: every commit gets a new ID, so the `deployed-2026-10-22` tag and any other clone
+(`~/xeon-bmc` copies are plain folders, not clones, so they're fine) need re-cloning. GitHub
+may keep the old commits reachable by their old IDs for a while; for a private repo that
+doesn't matter, and for a leak that matters you'd ask GitHub support to purge them. It takes
+about ten minutes. Say the word and I'll prepare it as a dry run on a copy first.
+
+## Backup and personal info
+
+- **The running version is tagged** `deployed-2026-10-22` (commit d089791) and pushed.
+- **A snapshot of both machines** is in the homelab repo at
+  `backups/2026-10-22-before-system-tab/` (on the laptop only, kept out of git: it holds the
+  tailnet name and your Tailscale login).
+- **A true BMC settings backup** can only be made by you, in the BMC web page: Maintenance, IPMI
+  Configuration, Save. It holds password hashes, so keep it out of git too.
+- **New files kept off GitHub by design:** the alert key (`vapid.pem`) and devices
+  (`push.json`) live only in `/var/lib/xeon-bmc` on the Jetson; favorites only in
+  `/var/lib/xeon-admin` on the xeon.
+
+## Security review
+
+Three independent reviews checked this round:
+
+- **Two broad reviews,** one for the xeon side and one for the Jetson and browser side. Neither
+  found a way to get a shell or make a change without the password. They found real issues,
+  all fixed:
+  - The "xeon is down" bypass could be triggered by slowing the admin service. It now needs
+    the independent evidence above, and only for reset and power cycle.
+  - The Jetson saw your unlock token. It now only gets a one-time, one-action pass.
+  - The root helper trusted the web service to check the password. It now checks for itself.
+  - A connection could hold a terminal slot without sending a password. There's now a hard
+    30 s limit.
+  - Non-password errors counted as wrong passwords.
+  - The alert sender could stop for good on one odd reply.
+  - A restart could replay old BMC events as alerts.
+  - `--public-url` missing silently turned the BMC password off. The dashboard now refuses
+    to start that way.
+  - Smaller items: no crash dumps of password memory, safer key file writes, devices listed
+    by hash, a rate limit on test alerts.
+- **A third, focused review** checked those fixes. It found no serious problems; its smaller
+  findings are fixed too:
+  - the helper's unlock now has a 12-hour cap and ends when the service restarts;
+  - "xeon is down" now needs the agent to have answered at least once since the dashboard
+    started;
+  - locking also cancels passes already handed out;
+  - a check that couldn't run doesn't count as a wrong password.
+
+## To discuss next
+
+1. **BMC rescue without the password.** Hard reset and Power cycle skip the password when the
+   xeon has stopped answering (see above). One gap: the Jetson can't tell "the xeon's OS is
+   down" from "the tailnet link between the Jetson and the xeon is down". So during a tailnet
+   outage, someone holding your unlocked device could reset the xeon without the password.
+   The other way: a separate dashboard password kept on the Jetson, which works in every case.
+   Keep it as is?
+2. **One unlock for both.** The terminal and System each ask once per 15 minutes. They could
+   share one unlock; it means the two services trusting each other a little. Worth it?
+3. **Face ID instead of typing.** Passkeys could replace the typed password with Face ID or
+   Touch ID. It's more work (the checks need code the standard library doesn't have), but it's
+   the nicest on a phone. Interested?
+4. **Alert tuning.** Which alerts are too much? Quiet hours (nothing between 23:00 and 8:00
+   unless it's critical)?
+5. **Logs behind the password?** Reading logs needs no password now. Logs can hold things like
+   a password typed into a username box by mistake. Lock them too?
+6. **Docker and disk health** (question 8): Docker comes with Phase 1. When Docker is
+   installed, I'll add a Containers section (list, start/stop/restart, logs, the same
+   password). Disk health (SMART) can come before that if you want.

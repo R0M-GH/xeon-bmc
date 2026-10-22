@@ -61,7 +61,10 @@ import urllib.request
 from http.server import ThreadingHTTPServer
 
 import agent_client
+import alerts
 import ipmi_source
+import push
+from admin_client import AdminClient
 from bmc_common import EVENT_LIMIT, SLOT_ORDER, State, fmt_code, post_stage  # noqa: F401
 from demo_source import DemoControls, demo_loop
 from web import LOCAL_HOSTS, admin_origin, host_allowed, make_handler, term_origin  # noqa: F401
@@ -71,6 +74,8 @@ LOG_FETCH_LIMIT = 30  # max log entries fetched one by one per slow poll
 LOGIN_RETRY_SECONDS = 60  # retry session login at most this often
 # systemd LoadCredential= name for the password (see deploy/xeon-bmc.service)
 CREDENTIAL_NAME = "bmc-password"
+ALERTS_EVERY_S = 15  # how often the alert rules look at the state
+ADMIN_OVERVIEW_EVERY_S = 60  # how often they ask the xeon about services and updates
 
 
 # --------------------------------------------------------------------------
@@ -485,6 +490,40 @@ def load_host_info(path):
         sys.exit(f"Can't read {path}: {e}")
 
 
+def alerts_loop(state, rules, pusher, admin, stop):
+    """Look at the state every ALERTS_EVERY_S and push whatever is new."""
+    last_overview = 0.0
+    while not stop.wait(ALERTS_EVERY_S):
+        try:
+            overview = None
+            if admin and time.time() - last_overview >= ADMIN_OVERVIEW_EVERY_S:
+                last_overview = time.time()
+                overview = admin.overview()
+            for a in rules.check(state.snapshot(), overview):
+                print(f"alert: {a['title']}", flush=True)
+                pusher.notify(a["title"], a["body"], a["tag"], a["url"], a["urgency"])
+        except Exception as e:  # nothing may end alerts for good
+            print(f"alerts: {type(e).__name__}: {e}", flush=True)
+
+
+def make_pusher(args, ap):
+    """Alerts need a place to keep keys and devices, and the crypto library."""
+    if not args.state_dir:
+        return None
+    if not push.HAVE_CRYPTO:
+        print("Alerts off: python3-cryptography isn't installed (sudo apt install python3-cryptography)", flush=True)
+        return None
+    try:
+        # The contact push services see; Apple wants an https URL or a mailto: address.
+        return push.Pusher(args.state_dir, args.public_url or "mailto:xeon-bmc@example.com")
+    except OSError as e:
+        ap.error(f"--state-dir: {e}")
+    except ValueError as e:  # an unreadable vapid.pem: run without alerts rather than not at all
+        print(f"Alerts off: {args.state_dir}/vapid.pem is unreadable ({e}); delete it to make a new one",
+              flush=True)
+        return None
+
+
 def control_users(args):
     """Who may run controls. --demo without --control-user allows local, header-less
     requests (fake controls, nothing real to break)."""
@@ -528,6 +567,11 @@ def main():
                          "e.g. https://xeon.<tailnet>.ts.net:8768")
     ap.add_argument("--cockpit-url", metavar="URL",
                     help="Cockpit on the xeon, for the System tab's links, e.g. https://xeon.<tailnet>.ts.net:9090")
+    ap.add_argument("--public-url", metavar="URL",
+                    help="this dashboard's own address, e.g. https://rom-jetson.<tailnet>.ts.net:8443: the "
+                         "Origin it uses to ask the xeon's admin API about alerts and the unlock")
+    ap.add_argument("--state-dir", metavar="PATH",
+                    help="where alert keys and devices are kept (e.g. /var/lib/xeon-bmc); alerts are off without it")
     ap.add_argument("--demo", action="store_true")
     args = ap.parse_args()
     allowed_hosts = frozenset(LOCAL_HOSTS | {h.strip().lower().rstrip(".")
@@ -558,7 +602,8 @@ def main():
     if args.demo:
         worker = threading.Thread(target=demo_loop, args=(state, args.interval, stop), daemon=True)
         if args.enable_controls:
-            controller = DemoControls(ipmi_source.controls_state(True)["actions"])
+            controller = DemoControls(ipmi_source.controls_state(True)["actions"], ipmi_source.DESTRUCTIVE_ACTIONS,
+                                      ipmi_source.RESCUE_ACTIONS)
     elif args.source == "ipmi":
         ipmi = make_ipmi(args)
         worker = threading.Thread(target=ipmi_source.ipmi_loop, daemon=True, args=(
@@ -582,9 +627,25 @@ def main():
     if args.agent_url:
         threading.Thread(target=agent_client.agent_loop, daemon=True,
                          args=(state, args.agent_url, max(args.interval, 2.0), stop)).start()
+    admin = None
+    if args.admin_url and args.public_url:
+        try:
+            admin = AdminClient(args.admin_url, admin_origin(args.public_url))
+        except ValueError as e:
+            ap.error(f"--public-url: {e}")
+    elif args.admin_url and controller is not None:
+        # Otherwise the power menu would say "needs your password" and not check it.
+        ap.error("--admin-url with --enable-controls needs --public-url (this dashboard's own address)")
+    elif args.admin_url:
+        print("Note: no --public-url, so alerts can't read the xeon's services and updates.", flush=True)
+    pusher = make_pusher(args, ap)
+    if pusher:
+        threading.Thread(target=alerts_loop, daemon=True, args=(state, alerts.Alerts(), pusher, admin, stop)).start()
+        print(f"Alerts on: {len(pusher.devices.all())} device(s)", flush=True)
 
     server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(
-        state, allowed_hosts, controller, control_users(args), tuple(connect_extra)))
+        state, allowed_hosts, controller, control_users(args), tuple(connect_extra), pusher=pusher,
+        unlock_check=admin.check_grant if admin else None))
     print(f"Xeon BMC running: http://127.0.0.1:{args.port}   (Ctrl+C to quit)")
 
     def shutdown(*_):

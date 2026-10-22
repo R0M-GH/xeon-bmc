@@ -107,8 +107,10 @@ def demo_loop(state, interval, stop):
 class DemoControls:
     """Pretends to run machine controls in --demo mode."""
 
-    def __init__(self, actions):
+    def __init__(self, actions, destructive=(), rescue=()):
         self.actions = actions
+        self.destructive = frozenset(destructive)
+        self.rescue = frozenset(rescue)
 
     def run(self, action):
         return True, f"Demo: would run '{self.actions[action]}'"

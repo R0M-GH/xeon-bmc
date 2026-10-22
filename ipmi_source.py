@@ -448,12 +448,17 @@ CONTROL_ACTIONS = {
     "identify": ("Identify LED", ("chassis", "identify", "30")),
 }
 DESTRUCTIVE_ACTIONS = ("soft_off", "reset", "power_cycle", "power_off")
+# What gets a stuck xeon back. Only these may skip the password, and only when the OS is
+# provably not answering (see web.py).
+RESCUE_ACTIONS = ("reset", "power_cycle")
 
 
 class IpmiControls:
     def __init__(self, ipmi):
         self.ipmi = ipmi
         self.actions = {k: label for k, (label, _) in CONTROL_ACTIONS.items()}
+        self.destructive = frozenset(DESTRUCTIVE_ACTIONS)
+        self.rescue = frozenset(RESCUE_ACTIONS)
 
     def run(self, action):
         label, args = CONTROL_ACTIONS[action]
